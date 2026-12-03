@@ -1,12 +1,28 @@
 cmake_minimum_required(VERSION 3.13)
 
-set(PICO_BOARD seeed_xiao_rp2040)
+# Any RP2040 board works; the XIAO RP2040 is the default and the tested one.
+# Override with -DPICO_BOARD=<board>.
+if(NOT DEFINED PICO_BOARD AND NOT DEFINED ENV{PICO_BOARD})
+    set(PICO_BOARD seeed_xiao_rp2040)
+endif()
+
+# Status LED: auto (from the board definition), ws2812, gpio or none
+set(NULLSYNTH_LED auto CACHE STRING "Status LED type: auto, ws2812, gpio or none")
+set_property(CACHE NULLSYNTH_LED PROPERTY STRINGS auto ws2812 gpio none)
 include(pico_sdk_import.cmake)
 
 project(nullsynth VERSION 0.1.0 LANGUAGES C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 pico_sdk_init()
+
+if(NOT PICO_PLATFORM STREQUAL "rp2040")
+    message(FATAL_ERROR "NullSynth supports RP2040 boards only (PICO_PLATFORM is ${PICO_PLATFORM})")
+endif()
+if(NOT NULLSYNTH_LED MATCHES "^(auto|ws2812|gpio|none)$")
+    message(FATAL_ERROR "NULLSYNTH_LED must be auto, ws2812, gpio or none")
+endif()
+string(TOUPPER ${NULLSYNTH_LED} NULLSYNTH_LED_UPPER)
 
 add_executable(nullsynth
     src/main.c
@@ -40,6 +56,7 @@ math(EXPR FW_VERSION_BCD
 target_compile_definitions(nullsynth PRIVATE
     FW_VERSION="${PROJECT_VERSION}"
     FW_VERSION_BCD=${FW_VERSION_BCD}
+    NULLSYNTH_LED_${NULLSYNTH_LED_UPPER}=1
 )
 
 target_compile_options(nullsynth PRIVATE -Wall -Wextra -Wno-unused-parameter)

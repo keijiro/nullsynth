@@ -4,6 +4,8 @@ Notes for developing USB devices with the Pico SDK and TinyUSB on a Seeed XIAO R
 
 | Document | Contents |
 |---|---|
+| [building.md](building.md) | Building and flashing NullSynth (for users) |
+| [usage.md](usage.md) | Using NullSynth: commands, test results, profiles, LED, macOS test tools (for users) |
 | [spec.md](spec.md) | Requirements for NullSynth |
 | [firmware.md](firmware.md) | The NullSynth firmware: status, decisions, USB layout, command interface |
 | [setup-history.md](setup-history.md) | The steps taken to set up the toolchain and flash the first test program, in order |

@@ -1,6 +1,6 @@
 # NullSynth Firmware
 
-The firmware turns a XIAO RP2040 into a class-compliant USB composite device: UAC2 audio (stereo in and out), USB MIDI 1.0 and a CDC-ACM command port. It implements [spec.md](spec.md). This page records how the current version (0.1.0) does it and which open items of the spec were decided.
+The firmware turns an RP2040 board (tested on the XIAO RP2040, the default `PICO_BOARD`) into a class-compliant USB composite device: UAC2 audio (stereo in and out), USB MIDI 1.0 and a CDC-ACM command port. It implements [spec.md](spec.md). This page records how the current version (0.1.0) does it and which open items of the spec were decided.
 
 ## Status
 
@@ -152,12 +152,18 @@ Port *n* is USB-MIDI cable *n − 1*. The generated MIDI tests use cable 0; echo
 
 When DTR drops while the line coding is 1200 bps, the firmware restarts into BOOTSEL after 20 ms. That is what `stty -f $PORT 1200` and `tools/nullsynth.py --bootsel` do: open the port, set 1200 baud, close it.
 
+## Board support
+
+The LED is the only board-specific part; everything else uses the RP2040 alone. `PICO_BOARD` defaults to `seeed_xiao_rp2040` and can be overridden. CMake stops with an error for any platform other than `rp2040`: `iso_ep_abort` in `src/audio.c` relies on `rp2040_chip_version()` and the RP2040's USB registers, and RP2350 has not been tried.
+
+`NULLSYNTH_LED` (CMake cache: `auto`, `ws2812`, `gpio`, `none`) becomes the define `NULLSYNTH_LED_<TYPE>`. With `auto`, `src/led.c` picks a WS2812 if the board defines `PICO_DEFAULT_WS2812_PIN` (powering `PICO_DEFAULT_WS2812_POWER_PIN` if defined), a plain LED on `PICO_DEFAULT_LED_PIN` (honouring `PICO_DEFAULT_LED_PIN_INVERTED`) otherwise, or nothing (e.g. Pico W, whose LED is on the CYW43). Builds for `seeed_xiao_rp2040`, `pico`, `waveshare_rp2040_zero` and `pico_w` compile without warnings; only the XIAO has been run.
+
 ## Status LED
 
-| Colour | Meaning |
-|---|---|
-| Red | Not configured by a host |
-| Green | Configured, idle |
-| Blue | Audio streaming in either direction |
-| White | Command received (brief flash) or reboot pending |
-| Off | Bus suspended |
+| State | WS2812 | Single-colour LED |
+|---|---|---|
+| Not configured by a host | Red | Slow blink (1 s period) |
+| Configured, idle | Green | On |
+| Audio streaming in either direction | Blue | Fast blink (200 ms period) |
+| Command received (brief) or reboot pending | White | Off |
+| Bus suspended | Off | Off |

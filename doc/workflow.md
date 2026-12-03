@@ -84,4 +84,4 @@ To record from the device: `ffmpeg -f avfoundation -i ":NullSynth" -t 3 -f s32le
 | `No accessible RP-series devices in BOOTSEL mode were found`, and no `RPI-RP2` volume | `ioreg -p IOUSB -l -w0 \| grep "USB Product Name"`. If `RP2 Boot` is listed, the device is blocked by macOS accessory approval. Approve it, or re-plug the cable |
 | `Unable to locate reset interface on the device` | Expected with the NullSynth firmware. Use the 1200 bps touch |
 | `status` shows `reset=watchdog` | The firmware hung or panicked and the watchdog restarted it. See the ISO endpoint note in [findings.md](findings.md) |
-| The LED stays dark | Check that GPIO11 (WS2812 power) is driven high |
+| The LED stays dark | On the XIAO RP2040, check that GPIO11 (WS2812 power) is driven high. On other boards, check which LED type the build picked (`NULLSYNTH_LED`, see [firmware.md](firmware.md#board-support)) |
