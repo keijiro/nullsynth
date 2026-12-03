@@ -1,8 +1,8 @@
 # NullSynth
 
-![NullSynth running on a Seeed Studio XIAO RP2040](doc/images/xiao-rp2040.jpg)
+<img src="doc/images/xiao-rp2040.jpg" width="500" alt="NullSynth running on a Seeed Studio XIAO RP2040">
 
-NullSynth is firmware that turns an RP2040 board, such as the [Seeed Studio XIAO RP2040] or the Raspberry Pi Pico, into a USB MIDI and USB audio test device for CI machines. It stays plugged into the host, and a script starts its tests over a serial command port, so no one has to touch it.
+NullSynth is firmware that turns an RP2040 board, such as the [Seeed Studio XIAO RP2040] or the Raspberry Pi Pico, into a USB MIDI and USB audio test device. Its tests are started with text commands over a serial port.
 
 [Seeed Studio XIAO RP2040]: https://wiki.seeedstudio.com/XIAO-RP2040/
 
