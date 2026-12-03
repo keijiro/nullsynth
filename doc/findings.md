@@ -1,0 +1,93 @@
+# Findings
+
+## XIAO RP2040 hardware
+
+| Function | GPIO | Notes |
+|---|---|---|
+| RGB LED (WS2812) data | 12 | `PICO_DEFAULT_WS2812_PIN` |
+| RGB LED power | 11 | `PICO_DEFAULT_WS2812_POWER_PIN`. **Must be driven high**, or the LED stays dark |
+| User LED | 25 | `PICO_DEFAULT_LED_PIN`. Active low (`PICO_DEFAULT_LED_PIN_INVERTED 1`) |
+
+- The SDK ships a board definition: `PICO_BOARD=seeed_xiao_rp2040` (`src/boards/include/boards/seeed_xiao_rp2040.h`).
+- The board has two buttons: **B** (BOOT) and **R** (RESET). Holding B while pressing R, or while plugging in the cable, enters BOOTSEL.
+- The WS2812 is very bright. A maximum level of 64/255 with gamma 2.2 looks comfortable.
+
+## Driving the WS2812
+
+- The WS2812 takes 24 bits per pixel in GRB order, MSB first, at 800 kHz. PIO generates the timing, so the CPU only pushes words into the TX FIFO.
+- PIO setup: shift left, autopull at 24 bits, joined TX FIFO, clock divider set to `clk_sys / (800 kHz × 10 cycles per bit)`.
+- Shift the 24-bit value left by 8 before `pio_sm_put_blocking`, because the data has to be left-aligned in the 32-bit word.
+
+## USB identities of the board
+
+| State | Product string | VID:PID | Notes |
+|---|---|---|---|
+| Factory firmware | `XIAO RP2040` (Seeed) | `2E8A:000A` | Pico SDK USB stdio, without the picotool reset interface |
+| BOOTSEL (ROM) | `RP2 Boot` (Raspberry Pi) | `2E8A:0003` | Mass storage `RPI-RP2` plus the PICOBOOT interface |
+| Our firmware (SDK `pico_stdio_usb`) | `Pico` | `2E8A:000A` | USB stdio and the picotool reset interface |
+
+PID `0x000A` is the Pico SDK's default PID for USB stdio. MicroPython normally uses `0x0005`.
+
+The serial port name (`/dev/cu.usbmodemNNN`) follows the USB location, not the device. It was `usbmodem101` on the first connection and `usbmodem2101` after the board was plugged into a different port.
+
+## Ways to enter BOOTSEL without touching the buttons
+
+1. **`picotool load -f` / `picotool reboot -f -u`**
+   This needs firmware that exposes the picotool **reset interface**, a vendor interface added by the SDK's `pico_stdio_usb` (`PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE`). The factory firmware lacks it. Our firmware has it.
+2. **1200 bps touch**: `stty -f /dev/cu.usbmodem* 1200`
+   SDK USB stdio reboots into BOOTSEL when the CDC port is opened at 1200 baud (`PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE`, on by default). **This worked on the factory firmware** even though method 1 did not.
+
+Both mechanisms belong to the SDK's USB stdio. A custom TinyUSB device that replaces stdio drops them, unless the firmware adds them back itself. For example, it can keep a CDC interface with stdio, add the reset interface through `pico_usb_reset_interface`, or call `reset_usb_boot()` on a command of its own. Without either, flashing needs the buttons.
+
+## macOS USB accessory approval
+
+**This was the only real obstacle during setup.**
+
+- On Apple Silicon Macs, a USB device that has not been seen before is blocked until the user approves it. Approval is controlled under *System Settings → Privacy & Security → Allow accessories to connect*.
+- A blocked device still appears in the IORegistry, but no driver is attached:
+  ```sh
+  ioreg -p IOService -l -w0 -r -n "RP2 Boot" | grep -E '^\s*[|+ -]*o '
+  # blocked:  +-o RP2 Boot@...  <class IOUSBHostDevice, ..., !registered, !matched, ...>
+  # approved: +-o RP2 Boot@...  <class IOUSBHostDevice, ..., registered, matched, ...>
+  #             +-o IOUSBHostInterface@0 ...
+  ```
+- While blocked, the `RPI-RP2` volume does not mount and `picotool` reports `No accessible RP-series devices in BOOTSEL mode were found`. **This looks exactly as if the board never entered BOOTSEL.**
+- The BOOTSEL ROM has a different USB identity from the application firmware. **Each new VID/PID or product combination may ask for approval again.** Expect this whenever a custom TinyUSB device descriptor changes.
+
+**Lesson:** when a device seems to be missing, check `ioreg` before deciding that a reboot or mode switch failed. If the device is present but `!registered, !matched`, ask the user to approve the accessory, or to re-plug so the prompt appears again.
+
+## Toolchain notes
+
+- The Homebrew cask `gcc-arm-embedded` installs through a `.pkg` and needs `sudo`. To install without `sudo`, extract the cached package with `pkgutil --expand-full` and use the `Payload` directory as the toolchain root.
+- Homebrew's `arm-none-eabi-gcc` *formula* does not include newlib, so it is not suitable for the Pico SDK. Use the Arm GNU Toolchain.
+- The SDK finds a toolchain outside `PATH` through `PICO_TOOLCHAIN_PATH`.
+- The SDK found the Homebrew `picotool` automatically (`Using picotool from /opt/homebrew/bin/picotool`), so it did not need to build its own copy.
+- `python3` on this machine has no `pyserial`. Install it if you need serial scripting. Otherwise `stty` and `cat` are enough for quick checks:
+  ```sh
+  stty -f $PORT 115200 raw -echo && timeout 3 cat $PORT   # PORT=$(echo /dev/cu.usbmodem*)
+  ```
+
+## TinyUSB UAC2 and MIDI on the RP2040 (tester firmware)
+
+### ISO endpoints panic when a stream restarts
+
+TinyUSB keeps ISO endpoints allocated across alternate settings (`TUP_DCD_EDPT_ISO_ALLOC`) and does not close them in the RP2040 driver when the host selects alt 0. A buffer that was armed before the stream stopped keeps its AVAILABLE bit. When the host selects a streaming alt again, the next transfer on that endpoint hits `panic("ep %02X was already available")` in `rp2040_usb.c`, and the firmware hangs until the watchdog resets it.
+
+Symptoms: the first stream works; the second one (for example after a sample rate or format change on macOS) makes the device vanish, ffmpeg hangs, and `status` afterwards shows `reset=watchdog`.
+
+Fix in the firmware (SDK untouched): `tud_audio_set_itf_close_EP_cb()` revokes the stale buffers of the closing interface. It sets EP_ABORT, waits for EP_ABORT_DONE, clears the buffer control register and releases the abort, for the data endpoint and, on the OUT interface, the feedback endpoint. Verified with repeated start/stop cycles across 44.1/48 kHz and 16/24-bit.
+
+### Feedback endpoint format on Full Speed
+
+- macOS accepts only 10.14 in 3 bytes (`wMaxPacketSize` 3). Windows accepts only 16.16 in 4 bytes. Linux accepts both. A single descriptor cannot satisfy both CI hosts.
+- The host is told apart by the order of its descriptor requests after the device descriptor (TinyUSB `uac2_speaker_fb` example): Windows asks for config then BOS, Linux BOS then config, macOS a string first. The guess must be frozen once configured, or a late descriptor read could change the format mid-session.
+- With a fixed feedback of 44.1 (10.14, 3 bytes), macOS sent exactly 44.0998 frames per packet on average (133,093 frames in 3,018 packets).
+
+### macOS host behaviour
+
+- macOS picked alt 1 (16-bit) by default. The 24-bit alt is selected from Audio MIDI Setup, or by setting the stream's physical format.
+- AppleUSBAudio runs both streaming directions together: opening only the input also starts the output stream (with silence), and the other way round.
+- A newly attached device did not become the default output.
+- CoreMIDI sends about 12 USB-MIDI packets to the device each time a MIDI client starts, most likely MIDI-CI discovery SysEx. Tests that echo or count MIDI input must expect them.
+- The MIDI IN endpoint was not read until a CoreMIDI client existed. Until then the TinyUSB TX FIFO (512 bytes = 128 packets) stays full and the generator drops events.
+- The CDC port name gets the data interface number as its last digit: `/dev/cu.usbmodem2106` for interface 6.
