@@ -1,4 +1,4 @@
-// midimon [seconds]: connects to the "MIDI Audio Tester" source and prints what arrives
+// midimon [seconds]: connects to the "NullSynth" source and prints what arrives
 import CoreMIDI
 import Foundation
 let seconds = Double(CommandLine.arguments.dropFirst().first ?? "3") ?? 3
@@ -20,7 +20,7 @@ MIDIInputPortCreateWithProtocol(client, "in" as CFString, ._1_0, &port) { list, 
         p = MIDIEventPacketNext(&p).pointee
     }
 }
-for i in 0..<MIDIGetNumberOfSources() where name(MIDIGetSource(i)).contains("MIDI Audio Tester") {
+for i in 0..<MIDIGetNumberOfSources() where name(MIDIGetSource(i)).contains("NullSynth") {
     MIDIPortConnectSource(port, MIDIGetSource(i), nil)
 }
 RunLoop.current.run(until: Date().addingTimeInterval(seconds))

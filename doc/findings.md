@@ -67,7 +67,7 @@ Both mechanisms belong to the SDK's USB stdio. A custom TinyUSB device that repl
   stty -f $PORT 115200 raw -echo && timeout 3 cat $PORT   # PORT=$(echo /dev/cu.usbmodem*)
   ```
 
-## TinyUSB UAC2 and MIDI on the RP2040 (tester firmware)
+## TinyUSB UAC2 and MIDI on the RP2040 (NullSynth firmware)
 
 ### ISO endpoints panic when a stream restarts
 
@@ -126,6 +126,7 @@ Measured with `tools/macos/audiotest` on this Mac:
 ### Re-enumeration on macOS
 
 - Switching to the other test PIDs (`0x0002`–`0x0004`) brought no accessory approval prompt on this Mac; the new identities were registered and matched at once. A Mac set to ask for new accessories may behave differently, which is what `usb profile <n> <revert_s>` guards against.
-- CoreMIDI names each port "<device> <iJack string>" (`MIDI Audio Tester Test Port A`), or "<device> Port <n>" when the jack has no string. With a single unnamed port it is just the device name. Japanese, accented Latin and an emoji (a UTF-16 surrogate pair) all came through.
+- CoreMIDI names each port "<device> <iJack string>" (`NullSynth Test Port A`), or "<device> Port <n>" when the jack has no string. With a single unnamed port it is just the device name. Japanese, accented Latin and an emoji (a UTF-16 surrogate pair) all came through.
+- CoreMIDI keeps the device name from the first time it saw a device and does not take a changed product string. After the rename to NullSynth, Core Audio and the USB registry showed `NullSynth`, but the MIDI source stayed `MIDI Audio Tester`. The saved names are in `~/Library/Preferences/ByHost/com.apple.MIDI.<UUID>.plist`. To pick up a new name, disconnect the device, delete its entries in Audio MIDI Setup's MIDI Studio window, and connect it again. A CI host that saw an older firmware needs the same cleanup.
 - The CDC port reappears about 1.5–2 s after the device connects again; the MIDI ports and the audio device are back by then too.
 - An ffmpeg avfoundation recording that is running when the device disconnects stops receiving data and hangs for good; it even ignores SIGTERM. The device itself comes back configured and streams normally afterwards.

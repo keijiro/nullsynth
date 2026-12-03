@@ -69,7 +69,7 @@ def tempo(bpm):
 def conductor():
     gm_on = bytes([0x7E, 0x7F, 0x09, 0x01, 0xF7])
     return track([
-        (0, meta(0x03, b"MIDI Audio Tester")),
+        (0, meta(0x03, b"NullSynth")),
         (0, meta(0x58, bytes([4, 2, 24, 8]))),
         (0, bytes([0xF0]) + vlq(len(gm_on)) + gm_on),
         (0, tempo(120)),

@@ -138,3 +138,7 @@ The board was reconnected, this time through a different USB port, and came up a
 ## 8. Tester firmware replaces the test program (2026-12-03)
 
 The `rgb_fade` test program (`main.c`, root `CMakeLists.txt`) was removed. The repository root now builds `midi_audio_tester` from `src/`. `ws2812.pio` moved to `src/` and drives the status LED. See [firmware.md](firmware.md). macOS attached its drivers to the new USB identity (`1209:0001`, "MIDI Audio Tester") within seconds of the first flash.
+
+## 9. Renamed to NullSynth (2026-12-03)
+
+The project was named NullSynth ("nullsynth" where lower case is needed). The USB product string became `NullSynth`, the CMake target and firmware image `nullsynth` (`build/nullsynth.uf2`), the host helper `tools/nullsynth.py` (was `tools/mat.py`), the manufacturer string `Keijiro` (was `Test Lab`), and the MIDI test markers `F0 7D "NullSynth <test> start/end" F7` (were `"MAT ..."`). The sections above keep the old names as they were at the time.

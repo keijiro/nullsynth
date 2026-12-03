@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Host-side helper for the MIDI Audio Tester command interface (CDC).
+"""Host-side helper for the NullSynth command interface (CDC).
 
 Usage:
-  mat.py [--port PORT] COMMAND [ARGS...]   send one command, print the reply
-  mat.py [--port PORT] --listen SECONDS    print asynchronous EVT lines
-  mat.py [--port PORT] --bootsel           1200 bps touch (reboot to BOOTSEL)
+  nullsynth.py [--port PORT] COMMAND [ARGS...]   send one command, print the reply
+  nullsynth.py [--port PORT] --listen SECONDS    print asynchronous EVT lines
+  nullsynth.py [--port PORT] --bootsel           1200 bps touch (reboot to BOOTSEL)
 
 Only the Python standard library is used (POSIX termios), so it runs on
 macOS and Linux without pyserial.

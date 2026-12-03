@@ -1,4 +1,4 @@
-// miditest: runs a MIDI test of the MIDI Audio Tester and checks what arrives.
+// miditest: runs a MIDI test of NullSynth and checks what arrives.
 //
 //   miditest echo [sysex_bytes ...]   echo of every message type and of SysEx
 //                                     with the given payload sizes
@@ -13,7 +13,7 @@
 import CoreMIDI
 import Foundation
 
-let deviceName = "MIDI Audio Tester"
+let deviceName = "NullSynth"
 
 func fail(_ text: String) -> Never {
     FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
@@ -232,10 +232,10 @@ func marker(_ text: String) -> [UInt8] {
     [0xF0, 0x7D] + Array(text.utf8) + [0xF7]
 }
 
-// Waits for the device's "MAT <test> end" marker and returns the messages
+// Waits for the device's "NullSynth <test> end" marker and returns the messages
 // between the start and end markers
 func capture(_ test: String, timeout: Double) -> [Message] {
-    let start = marker("MAT \(test) start"), end = marker("MAT \(test) end")
+    let start = marker("NullSynth \(test) start"), end = marker("NullSynth \(test) end")
     var result: [Message]?
     _ = wait(seconds: timeout) {
         let all = receiver.snapshot()

@@ -13,8 +13,8 @@
 // has its own PID, because Windows caches descriptors per VID/PID.
 #define USB_VID 0x1209
 
-#define USB_MANUFACTURER "Test Lab"
-#define USB_PRODUCT      "MIDI Audio Tester"
+#define USB_MANUFACTURER "Keijiro"
+#define USB_PRODUCT      "NullSynth"
 
 //----------------------------------------------------------------------------
 // Interfaces and endpoints

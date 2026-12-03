@@ -1,4 +1,4 @@
-# MIDI Audio Tester Firmware
+# NullSynth Firmware
 
 The firmware turns a XIAO RP2040 into a class-compliant USB composite device: UAC2 audio (stereo in and out), USB MIDI 1.0 and a CDC-ACM command port. It implements [spec.md](spec.md). This page records how the current version (0.1.0) does it and which open items of the spec were decided.
 
@@ -21,7 +21,7 @@ The firmware turns a XIAO RP2040 into a class-compliant USB composite device: UA
 | Item | Decision |
 |---|---|
 | VID/PID | `1209:0001`–`1209:0004`, one per profile. pid.codes test PIDs (`0x0001`–`0x0010` are reserved for in-house testing): not unique, never for a device that is redistributed, sold or manufactured |
-| Names | Product `MIDI Audio Tester`, manufacturer `Test Lab`, CDC interface `MIDI Audio Tester Control` |
+| Names | Product `NullSynth`, manufacturer `Keijiro`, CDC interface `NullSynth Control` |
 | Serial number | Flash unique ID, 16 hex digits (`pico_get_unique_board_id_string`) |
 | Audio bit depth | Both: alt 1 = 16-bit in 2-byte subslots, alt 2 = 24-bit in 3-byte subslots, on both directions |
 | Sample rates | 44.1 kHz and 48 kHz (one clock source shared by both directions), default 48 kHz |
@@ -105,7 +105,7 @@ A `midi` command replaces any MIDI test that is running. Tests that end by thems
 
 All test output passes through a 256-packet queue in front of TinyUSB's 128-packet FIFO. A test produces output only while the queue has room, so a host that reads slowly or not at all slows the test down instead of losing data. When a test starts, the core1 pattern is switched off and its last note-offs go out first.
 
-Each generated test (all but echo) is framed by two SysEx markers, `F0 7D "MAT <test> start" F7` and `F0 7D "MAT <test> end" F7` (7D is the non-commercial manufacturer ID, the text is ASCII). The host should ignore everything before the start marker: TinyUSB's FIFO can still hold up to 128 packets of the default pattern from before the host started reading, and the FIFO cannot be flushed.
+Each generated test (all but echo) is framed by two SysEx markers, `F0 7D "NullSynth <test> start" F7` and `F0 7D "NullSynth <test> end" F7` (7D is the non-commercial manufacturer ID, the text is ASCII). The host should ignore everything before the start marker: TinyUSB's FIFO can still hold up to 128 packets of the default pattern from before the host started reading, and the FIFO cannot be flushed.
 
 A test that is stopped or replaced still sends what it has queued, so a long SysEx is never cut off, then its cleanup and the end marker. The default pattern resumes only after the queue has drained, so it never overtakes the end marker.
 
@@ -150,7 +150,7 @@ Port *n* is USB-MIDI cable *n − 1*. The generated MIDI tests use cable 0; echo
 
 ### 1200 bps touch
 
-When DTR drops while the line coding is 1200 bps, the firmware restarts into BOOTSEL after 20 ms. That is what `stty -f $PORT 1200` and `tools/mat.py --bootsel` do: open the port, set 1200 baud, close it.
+When DTR drops while the line coding is 1200 bps, the firmware restarts into BOOTSEL after 20 ms. That is what `stty -f $PORT 1200` and `tools/nullsynth.py --bootsel` do: open the port, set 1200 baud, close it.
 
 ## Status LED
 

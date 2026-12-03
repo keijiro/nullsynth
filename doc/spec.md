@@ -1,4 +1,4 @@
-# MIDI Audio Tester Specification
+# NullSynth Specification
 
 A test device that makes one XIAO RP2040 a class-compliant USB MIDI and USB audio composite device. It stays connected to a CI machine, and CDC commands start its test behaviours without anyone touching it. While no command is active, it repeats a default behaviour (random MIDI and a sine sweep).
 

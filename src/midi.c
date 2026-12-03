@@ -85,13 +85,13 @@ static uint32_t sysex_packets(uint32_t n_bytes) {
 }
 
 // Marker framing the output of the generated tests:
-// F0 7D "MAT <test> <what>" F7 (7D = non-commercial manufacturer ID)
-#define MARKER_MAX_PACKETS 8
+// F0 7D "NullSynth <test> <what>" F7 (7D = non-commercial manufacturer ID)
+#define MARKER_MAX_PACKETS 10
 
 static void push_marker(const char* test, const char* what) {
     sysex_byte(0xf0);
     sysex_byte(0x7d);
-    for (const char* s = "MAT "; *s; s++) sysex_byte((uint8_t)*s);
+    for (const char* s = "NullSynth "; *s; s++) sysex_byte((uint8_t)*s);
     for (const char* s = test; *s; s++) sysex_byte((uint8_t)*s);
     sysex_byte(' ');
     for (const char* s = what; *s; s++) sysex_byte((uint8_t)*s);

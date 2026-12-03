@@ -1,4 +1,4 @@
-// audiotest: runs an audio test of the MIDI Audio Tester and checks the result.
+// audiotest: runs an audio test of NullSynth and checks the result.
 //
 //   audiotest loopback [seconds]              bit-exact check of output -> input
 //   audiotest latency [count]                 round trip of impulses
@@ -13,7 +13,7 @@
 import CoreAudio
 import Foundation
 
-let deviceName = "MIDI Audio Tester"
+let deviceName = "NullSynth"
 
 func fail(_ text: String) -> Never {
     FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
