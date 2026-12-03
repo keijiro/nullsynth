@@ -36,7 +36,7 @@ sleep 2
 picotool load -x build/midi_audio_tester.uf2
 ```
 
-`picotool load -f` does not work with this firmware: it has no picotool reset interface (the spec keeps the device class compliant). `python3 tools/mat.py reboot bootsel` does the same as the touch.
+`picotool load -f` does not work with this firmware: it has no picotool reset interface ([spec.md](spec.md) keeps the device class compliant). `python3 tools/mat.py reboot bootsel` does the same as the touch.
 
 Other ways to flash:
 
@@ -66,6 +66,14 @@ Small Swift tools in `tools/macos/`, built with `swiftc -O -o <name> tools/macos
 | `cafmt "MIDI Audio Tester" [rate] [bits]` | Show or set the Core Audio sample rate and physical bit depth (the shown value may lag a set by a moment) |
 | `caplay "MIDI Audio Tester" <seconds> <freq>` | Play a sine to the device's output |
 | `midimon [seconds]` | Print the MIDI the device sends |
+| `miditest echo [sysex_bytes ...]` / `sweep [interval_us]` / `smf` / `flood [count]` / `abort` / `ports [count]` | Run a MIDI test over CDC and check what arrives between the markers. Exits with 1 on failure |
+| `audiotest [--bits 16\|24] loopback [s]` / `latency [n]` / `tones [l r]` / `drift <ppm> [s]` / `inject <drop\|dup> [every] [s]` / `rate` | Run an audio test over CDC with a Core Audio IOProc that plays and records at once, and check the result. Exits with 1 on failure |
+
+After `usb profile <n>` or `usb disconnect`, wait until the CDC port is back (about 1.5–2 s after the reconnect on macOS) before sending the next command.
+
+## Test song
+
+`data/test_song.mid` is generated. After changing `tools/make_smf.py`, run it again (`python3 tools/make_smf.py`); the next build embeds the new file.
 
 To record from the device: `ffmpeg -f avfoundation -i ":MIDI Audio Tester" -t 3 -f s32le -c:a pcm_s32le out.raw`. Do not run `ffprobe` on an avfoundation device: it does not terminate.
 

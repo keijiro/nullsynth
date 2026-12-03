@@ -91,3 +91,41 @@ Fix in the firmware (SDK untouched): `tud_audio_set_itf_close_EP_cb()` revokes t
 - CoreMIDI sends about 12 USB-MIDI packets to the device each time a MIDI client starts, most likely MIDI-CI discovery SysEx. Tests that echo or count MIDI input must expect them.
 - The MIDI IN endpoint was not read until a CoreMIDI client existed. Until then the TinyUSB TX FIFO (512 bytes = 128 packets) stays full and the generator drops events.
 - The CDC port name gets the data interface number as its last digit: `/dev/cu.usbmodem2106` for interface 6.
+
+### MIDI tests on macOS
+
+Measured with `tools/macos/miditest` on this Mac:
+
+| Test | Result |
+|---|---|
+| `flood 100000` | 78,000–112,000 messages/s depending on the run, which is 5 to 7 full 64-byte bulk packets per 1 ms frame |
+| `sweep 0` | 12,240 messages in 170–530 ms |
+| `echo` with a 1 MiB SysEx | Back in 4.4 s, about 240 KB/s each way, every byte intact |
+| `smf` | Clock intervals average exactly 20.833 ms at 120 BPM and 16.667 ms at 150 BPM. Single intervals deviate by up to 0.3 ms in the host timestamps. Start to Stop is 14,400 ms ± 1 ms |
+
+- A full-speed MIDI flood did not disturb audio: no underruns and no missed IN packets while recording.
+- When the first CoreMIDI client connects, it first receives what is left in TinyUSB's TX FIFO from the default pattern (up to 128 packets, often tens of note and CC messages). This is why the generated tests are framed by markers.
+- With no CoreMIDI client, macOS does not read the MIDI IN endpoint, so a test stalls after about 115 packets. `stop` still works; the queued remainder and the end marker arrive when a client connects.
+- The MIDI-CI messages macOS sends when a client starts reached the device before `midi echo` was active, so they were discarded rather than echoed. A host that starts echo before it creates its MIDI client should get them back (not tested).
+
+### Audio tests on macOS
+
+Measured with `tools/macos/audiotest` on this Mac:
+
+| Test | Result |
+|---|---|
+| `loopback` | Bit-exact at 44.1 and 48 kHz, 16-bit and 24-bit, also with 500 ppm of drift. The first sample comes back 192 sample times (4.0 ms) after it was played at 48 kHz: the 3 ms ring target plus about 1 ms |
+| `latency` | 2.000 ms in sample times for every impulse at 48 kHz (1.995–2.018 ms at 44.1 kHz), which is the device's fixed turnaround. The HAL timestamps hide its own latency; it reports 50 (out) and 74 (in) frames of latency plus safety offset at 48 kHz with a 512-frame buffer |
+| `drift` | +50 ppm measured as +50.1 ppm and −30 ppm as −28.9 ppm against host time (10 s, relative to a 0 ppm run that measured −4.4 ppm) |
+| `inject dup` | Every duplicate shows up as a 48-frame repeat. Duplicates every 60 packets for 5 s (3,900 extra frames) did not overflow the loopback ring |
+
+- `kAudioDevicePropertyActualSampleRate` stays at the nominal rate whatever the drift; the offset shows only in the IOProc's sample time against host time.
+- Core Audio does not insert silence for a dropped (zero-length) input packet: the samples after it simply follow. **After about ten drops (about 480 frames at 48 kHz), the input goes wrong**: from then on the HAL delivers 12 to 76 frames of stale data in every 512-frame IO cycle, until the stream restarts. Sometimes it goes wrong earlier, with a block of input from one injection period before. The device sends exactly the requested zero-length packets (`in_dropped`), so this is the host's handling of missing samples. `audiotest inject drop` reports these as host artifacts.
+- Changing the nominal sample rate while nothing streams sends the clock's SET_CUR right away, so `EVT audio format` arrives within a second.
+
+### Re-enumeration on macOS
+
+- Switching to the other test PIDs (`0x0002`–`0x0004`) brought no accessory approval prompt on this Mac; the new identities were registered and matched at once. A Mac set to ask for new accessories may behave differently, which is what `usb profile <n> <revert_s>` guards against.
+- CoreMIDI names each port "<device> <iJack string>" (`MIDI Audio Tester Test Port A`), or "<device> Port <n>" when the jack has no string. With a single unnamed port it is just the device name. Japanese, accented Latin and an emoji (a UTF-16 surrogate pair) all came through.
+- The CDC port reappears about 1.5–2 s after the device connects again; the MIDI ports and the audio device are back by then too.
+- An ffmpeg avfoundation recording that is running when the device disconnects stops receiving data and hangs for good; it even ignores SIGTERM. The device itself comes back configured and streams normally afterwards.

@@ -7,9 +7,11 @@
 // Device identity
 //----------------------------------------------------------------------------
 
-// pid.codes test VID/PID, for development only
+// pid.codes test VID and test PIDs (0x0001-0x0010). These PIDs are not
+// unique: they are for in-house testing only and must not be used on a device
+// that is redistributed, sold or manufactured. Each profile (MIDI port layout)
+// has its own PID, because Windows caches descriptors per VID/PID.
 #define USB_VID 0x1209
-#define USB_PID 0x0001
 
 #define USB_MANUFACTURER "Test Lab"
 #define USB_PRODUCT      "MIDI Audio Tester"
@@ -118,6 +120,14 @@ typedef enum {
 } host_os_t;
 
 void usb_desc_init(void);
+
+// Profiles: MIDI port count and names, each with its own PID
+#define USB_PROFILE_COUNT 4
+// Takes effect at the next enumeration (call while disconnected)
+void usb_desc_set_profile(uint8_t profile);
+uint8_t usb_desc_profile(void);
+uint16_t usb_desc_pid(void);
+uint8_t usb_desc_midi_ports(void);
 host_os_t usb_desc_host_os(void);
 // Freezes the guess while configured (called on mount, released on unmount)
 void usb_desc_lock_host_os(bool lock);

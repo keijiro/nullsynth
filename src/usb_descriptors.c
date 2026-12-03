@@ -10,7 +10,7 @@
 // Device descriptor
 //----------------------------------------------------------------------------
 
-static const tusb_desc_device_t desc_device = {
+static tusb_desc_device_t desc_device = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
     .bcdUSB             = 0x0201, // 2.01 so that hosts ask for the BOS descriptor
@@ -19,7 +19,7 @@ static const tusb_desc_device_t desc_device = {
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
-    .idProduct          = USB_PID,
+    .idProduct          = 0x0001, // set by the profile
     .bcdDevice          = FW_VERSION_BCD,
     .iManufacturer      = STRID_MANUFACTURER,
     .iProduct           = STRID_PRODUCT,
@@ -158,8 +158,23 @@ static const uint8_t desc_cdc[] = {
 
 static uint8_t desc_config[1024];
 static uint16_t desc_config_len;
+
+typedef struct {
+    uint16_t pid;
+    uint8_t ports;
+    const char* names[MIDI_MAX_PORTS]; // NULL: the host's default name
+} usb_profile_t;
+
+static const usb_profile_t profiles[USB_PROFILE_COUNT] = {
+    { 0x0001, 1, { NULL } },
+    { 0x0002, 4, { "Test Port A", "Test Port B", "Test Port C", "Test Port D" } },
+    { 0x0003, MIDI_MAX_PORTS, { NULL } },
+    { 0x0004, 3, { "日本語ポート", "Ünïcödé Pört", "🎹 Keys ♪" } },
+};
+
+static uint8_t profile;
 static uint8_t midi_port_count = 1;
-static char midi_port_names[MIDI_MAX_PORTS][32];
+static const char* const* midi_port_names = profiles[0].names;
 
 static uint8_t* put(uint8_t* p, const void* src, size_t len) {
     memcpy(p, src, len);
@@ -193,7 +208,7 @@ static uint8_t* put_midi(uint8_t* p, uint8_t ports) {
     // Jacks
     for (uint8_t i = 1; i <= ports; i++) {
         // Unnamed ports (iJack = 0) get the host's default names
-        const uint8_t s = midi_port_names[i - 1][0] ? STRID_MIDI_PORT_BASE + i - 1 : 0;
+        const uint8_t s = midi_port_names[i - 1] ? STRID_MIDI_PORT_BASE + i - 1 : 0;
         const uint8_t jack[] = { TUD_MIDI_DESC_JACK_DESC(i, s) };
         p = put(p, jack, sizeof(jack));
     }
@@ -271,22 +286,26 @@ static const char* string_for_index(uint8_t index) {
         case STRID_CDC:          return USB_PRODUCT " Control";
         default: break;
     }
-    if (index >= STRID_MIDI_PORT_BASE && index < STRID_MIDI_PORT_BASE + midi_port_count) {
-        const char* name = midi_port_names[index - STRID_MIDI_PORT_BASE];
-        return name[0] ? name : NULL;
-    }
+    if (index >= STRID_MIDI_PORT_BASE && index < STRID_MIDI_PORT_BASE + midi_port_count)
+        return midi_port_names[index - STRID_MIDI_PORT_BASE];
     return NULL;
 }
 
-// Decodes UTF-8 into UTF-16 (BMP only). Returns the number of code units.
+// Decodes UTF-8 into UTF-16; code points outside the BMP become surrogate
+// pairs. Returns the number of code units.
 static size_t utf8_to_utf16(const char* s, uint16_t* out, size_t max) {
     const uint8_t* p = (const uint8_t*)s;
     size_t n = 0;
     while (*p && n < max) {
         uint32_t c = *p++;
-        if (c >= 0xf0) { // 4-byte sequences are outside the BMP
-            c = '?';
-            for (int i = 0; i < 3 && (*p & 0xc0) == 0x80; i++) p++;
+        if (c >= 0xf0) {
+            c = (c & 0x07) << 18;
+            for (int shift = 12; shift >= 0 && (*p & 0xc0) == 0x80; shift -= 6) c |= (uint32_t)(*p++ & 0x3f) << shift;
+            if (n + 2 > max) break;
+            c -= 0x10000;
+            out[n++] = (uint16_t)(0xd800 | (c >> 10));
+            out[n++] = (uint16_t)(0xdc00 | (c & 0x3ff));
+            continue;
         } else if (c >= 0xe0) {
             c = (c & 0x0f) << 12;
             if ((*p & 0xc0) == 0x80) c |= (uint32_t)(*p++ & 0x3f) << 6;
@@ -324,7 +343,28 @@ uint16_t const* tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 // Initialization
 //----------------------------------------------------------------------------
 
+void usb_desc_set_profile(uint8_t index) {
+    if (index >= USB_PROFILE_COUNT) return;
+    profile = index;
+    desc_device.idProduct = profiles[index].pid;
+    midi_port_count = profiles[index].ports;
+    midi_port_names = profiles[index].names;
+    build_config();
+}
+
+uint8_t usb_desc_profile(void) {
+    return profile;
+}
+
+uint16_t usb_desc_pid(void) {
+    return desc_device.idProduct;
+}
+
+uint8_t usb_desc_midi_ports(void) {
+    return midi_port_count;
+}
+
 void usb_desc_init(void) {
     pico_get_unique_board_id_string(serial_str, sizeof(serial_str));
-    build_config();
+    usb_desc_set_profile(0);
 }

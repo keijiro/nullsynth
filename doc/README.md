@@ -4,6 +4,7 @@ Notes for developing USB devices with the Pico SDK and TinyUSB on a Seeed XIAO R
 
 | Document | Contents |
 |---|---|
+| [spec.md](spec.md) | Requirements for the tester |
 | [firmware.md](firmware.md) | The tester firmware: status, decisions, USB layout, command interface |
 | [setup-history.md](setup-history.md) | The steps taken to set up the toolchain and flash the first test program, in order |
 | [findings.md](findings.md) | What we learned about the hardware, the toolchain, flashing and macOS |

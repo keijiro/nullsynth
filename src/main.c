@@ -8,6 +8,7 @@
 #include "stats.h"
 #include "tusb.h"
 #include "usb_descriptors.h"
+#include "usbctl.h"
 
 #define WATCHDOG_TIMEOUT_MS   2000
 #define CORE1_STALL_LIMIT_MS  500
@@ -22,6 +23,9 @@ stats_t g_stats;
 void tud_mount_cb(void) {
     g_stats.usb_mounts++;
     usb_desc_lock_host_os(true);
+    // A bus reset (after a soft disconnect, for example) does not call
+    // tud_umount_cb, so the streaming state is reset here
+    audio_on_mount();
 }
 
 void tud_umount_cb(void) {
@@ -80,6 +84,7 @@ int main(void) {
         midi_task();
         cmd_task();
         led_task();
+        usbctl_task();
         watchdog_task();
     }
 }

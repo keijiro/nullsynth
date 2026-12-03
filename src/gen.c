@@ -41,6 +41,7 @@ static volatile uint32_t audio_w, audio_r;      // free-running indices
 static volatile uint32_t cfg_req_seq, cfg_ack_seq;
 static volatile uint32_t cfg_rate = 48000;
 static volatile gen_audio_signal_t cfg_signal = GEN_AUDIO_SWEEP;
+static volatile uint32_t cfg_tone_hz[2] = { 1000, 1500 };
 static volatile uint32_t cfg_flush_point;       // audio_w when the config was applied
 static uint32_t consumer_seq;                   // core0 only
 static bool consumer_priming;                   // core0 only: refilling after a flush
@@ -50,6 +51,7 @@ static bool consumer_priming;                   // core0 only: refilling after a
 static uint32_t midi_queue[MIDI_QUEUE_SIZE];
 static volatile uint32_t midi_w, midi_r;
 static volatile bool midi_enable_req = true;
+static volatile bool midi_active;               // core1: pattern running or releasing
 static volatile uint32_t midi_drops;
 
 static volatile uint32_t heartbeat;
@@ -67,6 +69,11 @@ void gen_audio_configure(uint32_t sample_rate, gen_audio_signal_t signal) {
     cfg_signal = signal;
     __dmb();
     cfg_req_seq = cfg_req_seq + 1;
+}
+
+void gen_audio_set_tones(uint32_t left_hz, uint32_t right_hz) {
+    cfg_tone_hz[0] = left_hz;
+    cfg_tone_hz[1] = right_hz;
 }
 
 uint32_t gen_audio_pop(int32_t* frames, uint32_t n, bool* pending) {
@@ -109,6 +116,12 @@ uint32_t gen_audio_pop(int32_t* frames, uint32_t n, bool* pending) {
 
 void gen_midi_enable(bool enable) {
     midi_enable_req = enable;
+}
+
+bool gen_midi_idle(void) {
+    if (midi_enable_req || midi_active) return false;
+    __dmb(); // core1 queues the last note-offs before it clears midi_active
+    return midi_w == midi_r;
 }
 
 bool gen_midi_peek(uint8_t packet[4]) {
@@ -174,6 +187,7 @@ static struct {
     uint32_t phase;
     float inc, inc_start, inc_ratio;
     uint32_t block, blocks_per_period;
+    uint32_t tone_phase[2], tone_inc[2];
 } au;
 
 static void audio_apply_config(void) {
@@ -185,6 +199,10 @@ static void audio_apply_config(void) {
     au.inc_ratio = powf(SWEEP_F1 / SWEEP_F0, 1.0f / (float)au.blocks_per_period);
     au.inc = au.inc_start;
     au.block = 0;
+    for (int c = 0; c < 2; c++) {
+        au.tone_phase[c] = 0;
+        au.tone_inc[c] = (uint32_t)(((uint64_t)cfg_tone_hz[c] << 32) / au.rate);
+    }
 }
 
 // Generates one block of frames into the ring if there is room
@@ -194,14 +212,19 @@ static void audio_fill(void) {
 
     const uint32_t inc = (uint32_t)au.inc;
     for (int i = 0; i < SWEEP_BLOCK; i++) {
-        int32_t s = 0;
+        int32_t l = 0, r = 0;
         if (au.signal == GEN_AUDIO_SWEEP) {
-            s = sine_q23(au.phase) * (256 >> SWEEP_SHIFT); // Q23 -> Q31 with gain
+            l = r = sine_q23(au.phase) * (256 >> SWEEP_SHIFT); // Q23 -> Q31 with gain
             au.phase += inc;
+        } else if (au.signal == GEN_AUDIO_TONES) {
+            l = sine_q23(au.tone_phase[0]) * (256 >> SWEEP_SHIFT);
+            r = sine_q23(au.tone_phase[1]) * (256 >> SWEEP_SHIFT);
+            au.tone_phase[0] += au.tone_inc[0];
+            au.tone_phase[1] += au.tone_inc[1];
         }
         const uint32_t idx = (w + i) & (AUDIO_RING_FRAMES - 1);
-        audio_ring[idx][0] = s;
-        audio_ring[idx][1] = s;
+        audio_ring[idx][0] = l;
+        audio_ring[idx][1] = r;
     }
 
     if (au.signal == GEN_AUDIO_SWEEP) {
@@ -291,6 +314,8 @@ static void midi_step(void) {
     } else if (mp.enabled) {
         if (midi_release(now, true)) mp.enabled = false;
     }
+    __dmb();
+    midi_active = mp.enabled;
 }
 
 //----------------------------------------------------------------------------

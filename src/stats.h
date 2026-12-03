@@ -13,6 +13,11 @@
     X(in_frames)        /* audio device->host sample frames queued */ \
     X(in_underruns)     /* packets padded with silence (generator starved) */ \
     X(in_missed)        /* USB frames in which no device->host packet was queued */ \
+    X(in_dropped)       /* device->host packets replaced by a zero-length packet (inject) */ \
+    X(in_duplicated)    /* device->host packets sent twice (inject) */ \
+    X(loop_overruns)    /* loopback: host->device packets that did not fit the ring */ \
+    X(loop_underruns)   /* loopback: device->host packets padded with silence */ \
+    X(latency_impulses) /* latency: impulses answered */ \
     X(midi_rx_packets)  /* USB-MIDI event packets received */ \
     X(midi_tx_packets)  /* USB-MIDI event packets sent */ \
     X(midi_tx_drops)    /* USB-MIDI event packets dropped (host not reading) */ \

@@ -1,5 +1,6 @@
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "audio.h"
@@ -12,6 +13,7 @@
 #include "stats.h"
 #include "tusb.h"
 #include "usb_descriptors.h"
+#include "usbctl.h"
 
 extern const char* g_reset_reason;
 
@@ -135,15 +137,22 @@ typedef struct {
 static void cmd_help(int argc, char** argv);
 
 static void cmd_version(int argc, char** argv) {
-    reply_ok("version=%s serial=%s vid=%04x pid=%04x", FW_VERSION, usb_desc_serial(), USB_VID, USB_PID);
+    reply_ok("version=%s serial=%s vid=%04x pid=%04x", FW_VERSION, usb_desc_serial(), USB_VID, usb_desc_pid());
 }
 
 static void cmd_status(int argc, char** argv) {
     audio_status_t a;
     audio_get_status(&a);
-    reply_ok("audio=default midi=default rate=%lu out_alt=%u out_bits=%u in_alt=%u in_bits=%u"
+    static const char* const inject_names[] = { "off", "drop", "dup" };
+    char inject[24];
+    if (a.inject == AUDIO_INJECT_OFF)
+        snprintf(inject, sizeof(inject), "off");
+    else
+        snprintf(inject, sizeof(inject), "%s/%lu", inject_names[a.inject], (unsigned long)a.inject_every);
+    reply_ok("audio=%s drift=%ld inject=%s midi=%s profile=%u rate=%lu out_alt=%u out_bits=%u in_alt=%u in_bits=%u"
              " out_mute=%u out_vol=%d in_mute=%u in_vol=%d fb=0x%08lx host=%s reset=%s uptime_ms=%lu",
-             (unsigned long)a.sample_rate, a.out_alt, a.out_bits, a.in_alt, a.in_bits,
+             a.mode, (long)a.drift_ppm, inject,
+             midi_mode_name(), usb_desc_profile(), (unsigned long)a.sample_rate, a.out_alt, a.out_bits, a.in_alt, a.in_bits,
              a.out_mute, a.out_volume, a.in_mute, a.in_volume, (unsigned long)a.feedback,
              usb_desc_host_os_name(), g_reset_reason, (unsigned long)to_ms_since_boot(get_absolute_time()));
 }
@@ -174,6 +183,124 @@ static void cmd_stop(int argc, char** argv) {
     reply_ok_empty();
 }
 
+// Parses a decimal argument in [lo, hi]. Replies with an error if it fails.
+static bool parse_arg(const char* text, uint32_t lo, uint32_t hi, uint32_t* value) {
+    char* end;
+    const unsigned long v = strtoul(text, &end, 10);
+    if (*text == '\0' || *end != '\0' || *text == '-' || v < lo || v > hi) {
+        reply_err("bad argument: %s (%lu-%lu)", text, (unsigned long)lo, (unsigned long)hi);
+        return false;
+    }
+    *value = (uint32_t)v;
+    return true;
+}
+
+#define MIDI_USAGE "usage: midi echo | sweep [interval_us] | smf | flood [count]"
+#define MIDI_SWEEP_INTERVAL_DEFAULT 1000
+#define MIDI_FLOOD_COUNT_DEFAULT    100000
+
+static void cmd_midi(int argc, char** argv) {
+    if (argc < 2) {
+        reply_err(MIDI_USAGE);
+        return;
+    }
+    const char* test = argv[1];
+    uint32_t param = 0;
+    midi_test_t id;
+    int max_args = 2;
+    if (strcmp(test, "echo") == 0) {
+        id = MIDI_TEST_ECHO;
+    } else if (strcmp(test, "sweep") == 0) {
+        id = MIDI_TEST_SWEEP;
+        param = MIDI_SWEEP_INTERVAL_DEFAULT;
+        max_args = 3;
+        if (argc > 2 && !parse_arg(argv[2], 0, 1000000, &param)) return;
+    } else if (strcmp(test, "smf") == 0) {
+        id = MIDI_TEST_SMF;
+    } else if (strcmp(test, "flood") == 0) {
+        id = MIDI_TEST_FLOOD;
+        param = MIDI_FLOOD_COUNT_DEFAULT;
+        max_args = 3;
+        if (argc > 2 && !parse_arg(argv[2], 1, 100000000, &param)) return;
+    } else {
+        reply_err(MIDI_USAGE);
+        return;
+    }
+    if (argc > max_args) {
+        reply_err(MIDI_USAGE);
+        return;
+    }
+    midi_start_test(id, param);
+    reply_ok_empty();
+}
+
+#define AUDIO_USAGE "usage: audio loopback | latency | tones [left_hz right_hz] | drift <ppm> | inject <drop|dup|off> [every]"
+#define AUDIO_TONE_LEFT_DEFAULT   1000
+#define AUDIO_TONE_RIGHT_DEFAULT  1500
+#define AUDIO_INJECT_EVERY_DEFAULT 1000
+#define AUDIO_DRIFT_MAX           1000
+
+static void cmd_audio(int argc, char** argv) {
+    const char* what = argc > 1 ? argv[1] : "";
+    if (strcmp(what, "loopback") == 0 && argc == 2) {
+        audio_set_mode(AUDIO_MODE_LOOPBACK);
+    } else if (strcmp(what, "latency") == 0 && argc == 2) {
+        audio_set_mode(AUDIO_MODE_LATENCY);
+    } else if (strcmp(what, "tones") == 0 && (argc == 2 || argc == 4)) {
+        uint32_t left = AUDIO_TONE_LEFT_DEFAULT, right = AUDIO_TONE_RIGHT_DEFAULT;
+        if (argc == 4 && (!parse_arg(argv[2], 1, 20000, &left) || !parse_arg(argv[3], 1, 20000, &right))) return;
+        audio_set_tones(left, right);
+        audio_set_mode(AUDIO_MODE_TONES);
+    } else if (strcmp(what, "drift") == 0 && argc == 3) {
+        // Signed: parse the magnitude and apply the sign
+        const bool negative = argv[2][0] == '-';
+        uint32_t ppm;
+        if (!parse_arg(argv[2] + (negative || argv[2][0] == '+'), 0, AUDIO_DRIFT_MAX, &ppm)) return;
+        audio_set_drift(negative ? -(int32_t)ppm : (int32_t)ppm);
+    } else if (strcmp(what, "inject") == 0 && (argc == 3 || argc == 4)) {
+        audio_inject_t type;
+        if (strcmp(argv[2], "drop") == 0) type = AUDIO_INJECT_DROP;
+        else if (strcmp(argv[2], "dup") == 0) type = AUDIO_INJECT_DUP;
+        else if (strcmp(argv[2], "off") == 0 && argc == 3) type = AUDIO_INJECT_OFF;
+        else { reply_err(AUDIO_USAGE); return; }
+        uint32_t every = AUDIO_INJECT_EVERY_DEFAULT;
+        if (argc == 4 && !parse_arg(argv[3], 1, 1000000, &every)) return;
+        audio_set_inject(type, type == AUDIO_INJECT_OFF ? 0 : every);
+    } else {
+        reply_err(AUDIO_USAGE);
+        return;
+    }
+    reply_ok_empty();
+}
+
+#define USB_USAGE "usage: usb disconnect [ms] | profile [n [revert_s]]"
+
+static void cmd_usb(int argc, char** argv) {
+    const char* what = argc > 1 ? argv[1] : "";
+    if (strcmp(what, "profile") == 0 && argc == 2) {
+        reply_ok("profile=%u pid=%04x midi_ports=%u", usb_desc_profile(), usb_desc_pid(), usb_desc_midi_ports());
+        return;
+    }
+    if (usbctl_busy()) {
+        reply_err("busy");
+        return;
+    }
+    if (strcmp(what, "disconnect") == 0 && argc <= 3) {
+        uint32_t ms = 1000;
+        if (argc == 3 && !parse_arg(argv[2], 10, 60000, &ms)) return;
+        reply_ok_empty();
+        usbctl_disconnect(ms);
+    } else if (strcmp(what, "profile") == 0 && argc <= 4) {
+        uint32_t profile, revert = 0;
+        if (!parse_arg(argv[2], 0, USB_PROFILE_COUNT - 1, &profile)) return;
+        if (argc == 4 && !parse_arg(argv[3], 1, 3600, &revert)) return;
+        reply_ok_empty();
+        usbctl_set_profile((uint8_t)profile, revert);
+    } else {
+        reply_err(USB_USAGE);
+    }
+}
+
 static void cmd_reboot(int argc, char** argv) {
     bool bootsel = false;
     if (argc > 1) {
@@ -193,6 +320,9 @@ static const command_t commands[] = {
     { "status",  cmd_status },
     { "stats",   cmd_stats },
     { "stop",    cmd_stop },
+    { "audio",   cmd_audio },
+    { "midi",    cmd_midi },
+    { "usb",     cmd_usb },
     { "reboot",  cmd_reboot },
 };
 
