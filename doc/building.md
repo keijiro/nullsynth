@@ -25,6 +25,17 @@ cmake -S . -B build -G Ninja -DPICO_BOARD=waveshare_rp2040_zero   # Waveshare RP
 
 The only part of the firmware that depends on the board is the [status LED](usage.md#status-led). The board definition says which LED the board has, and the firmware uses an RGB LED (WS2812) if there is one, a plain LED otherwise, or none. To choose yourself, pass `-DNULLSYNTH_LED=ws2812`, `gpio` or `none`. Boards whose LED is driven through the wireless chip, such as the Pico W, get no status LED.
 
+## The default clip
+
+The audio clip the device plays by default is built into the firmware from `data/default_clip.qoa`. To use another one, convert a WAV file (1 or 2 channels, 44.1 or 48 kHz) and build again:
+
+```sh
+python3 tools/make_clip.py my_loop.wav      # writes data/default_clip.qoa
+cmake --build build
+```
+
+`-DNULLSYNTH_CLIP=<file.qoa>` embeds a QOA file from somewhere else. The clip plays bit for bit at its own rate and is resampled at the other one. On a board with 2 MB of flash it can be up to about 50 s of stereo; `make_clip.py` warns when it is larger, and so does the linker. The converter also warns when the end of the clip does not run smoothly into its start, which would click at every loop.
+
 ## Flashing
 
 The first time, put the board into the bootloader by hand: hold the BOOTSEL button while you plug in the cable (on the XIAO RP2040, hold **B** and press **R**). The board appears as a drive named `RPI-RP2`. Then either load the firmware with picotool:

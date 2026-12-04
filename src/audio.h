@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 typedef enum {
-    AUDIO_MODE_DEFAULT = 0, // sine sweep on the input, output discarded
+    AUDIO_MODE_DEFAULT = 0, // default clip on the input, output discarded
     AUDIO_MODE_LOOPBACK,    // output samples sent back on the input
     AUDIO_MODE_LATENCY,     // an impulse on the output is answered on the input
     AUDIO_MODE_TONES,       // a different sine on each input channel
@@ -44,6 +44,6 @@ void audio_set_drift(int32_t ppm);
 // Injects a glitch into every n-th input packet
 void audio_set_inject(audio_inject_t type, uint32_t every);
 
-// Returns everything to the default behaviour: sine sweep, discard output,
+// Returns everything to the default behaviour: default clip, discard output,
 // no drift, no injection
 void audio_set_default(void);

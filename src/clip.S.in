@@ -1,0 +1,12 @@
+/* The default clip, embedded as it is. CMake fills in the path
+   (NULLSYNTH_CLIP, data/default_clip.qoa by default). */
+
+    .section .rodata.nullsynth_clip, "a"
+    .balign 4
+    .global nullsynth_clip
+    .type nullsynth_clip, %object
+nullsynth_clip:
+    .incbin "@NULLSYNTH_CLIP_PATH@"
+    .size nullsynth_clip, . - nullsynth_clip
+    .global nullsynth_clip_end
+nullsynth_clip_end:

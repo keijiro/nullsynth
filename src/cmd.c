@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "clip.h"
 #include "cmd.h"
 #include "gen.h"
 #include "hardware/watchdog.h"
@@ -176,9 +177,11 @@ static void cmd_status(int argc, char** argv) {
         snprintf(inject, sizeof(inject), "off");
     else
         snprintf(inject, sizeof(inject), "%s/%lu", inject_names[a.inject], (unsigned long)a.inject_every);
-    reply_ok("audio=%s drift=%ld inject=%s midi=%s profile=%u rate=%lu out_alt=%u out_bits=%u in_alt=%u in_bits=%u"
+    clip_info_t clip;
+    clip_get_info(&clip);
+    reply_ok("audio=%s clip=%s drift=%ld inject=%s midi=%s profile=%u rate=%lu out_alt=%u out_bits=%u in_alt=%u in_bits=%u"
              " out_mute=%u out_vol=%d in_mute=%u in_vol=%d fb=0x%08lx host=%s reset=%s uptime_ms=%lu",
-             a.mode, (long)a.drift_ppm, inject,
+             a.mode, clip.valid ? "ok" : "invalid", (long)a.drift_ppm, inject,
              midi_mode_name(), usb_desc_profile(), (unsigned long)a.sample_rate, a.out_alt, a.out_bits, a.in_alt, a.in_bits,
              a.out_mute, a.out_volume, a.in_mute, a.in_volume, (unsigned long)a.feedback,
              usb_desc_host_os_name(), g_reset_reason, (unsigned long)to_ms_since_boot(get_absolute_time()));

@@ -1,6 +1,6 @@
 # NullSynth Specification
 
-A test device that makes one XIAO RP2040 a class-compliant USB MIDI and USB audio composite device. It stays connected to a CI machine, and CDC commands start its test behaviours without anyone touching it. While no command is active, it repeats a default behaviour (random MIDI and a sine sweep).
+A test device that makes one XIAO RP2040 a class-compliant USB MIDI and USB audio composite device. It stays connected to a CI machine, and CDC commands start its test behaviours without anyone touching it. While no command is active, it repeats a default behaviour (random MIDI and an audio clip in a loop).
 
 This page is the requirements. How the firmware meets them, and the decisions taken on the open items, are in [firmware.md](firmware.md).
 
@@ -50,7 +50,7 @@ After power-up the device repeats the default behaviour. A command switches it t
 The default behaviour:
 
 - MIDI: sends random notes (on and off pairs) and CCs at random intervals. Received data is discarded.
-- Audio: sends a sine sweep on the recording side (device → host) continuously. Data on the playback side (host → device) is received and discarded.
+- Audio: sends a preset audio clip, in an endless loop, on the recording side (device → host) continuously. The clip is stored compressed with [QOA](https://qoaformat.org) and plays at either sample rate; at the rate it was not made for, the device resamples it. Data on the playback side (host → device) is received and discarded.
 
 ## Command interface
 
@@ -102,7 +102,7 @@ OK frames_in=... underrun=0
 
 - USB is Full Speed, so stereo 48 kHz/24-bit in and out at the same time is about the limit. Multichannel audio and rates of 96 kHz and above are not supported.
 - There is no FPU, so per-sample signal generation uses fixed point and table lookups.
-- Flash is 2 MB, so embedded audio material is limited to a little under 10 s of 48 kHz/16-bit stereo. Test signals are generated on the fly where possible.
+- Flash is 2 MB, so embedded audio material has to be compressed: QOA (3.2 bits per sample) fits about 50 s of 48 kHz stereo. Test signals are generated on the fly where possible.
 - Windows caches descriptors per VID/PID, so a re-enumeration that changes the configuration must also change the PID.
 - The CDC port disappears during a soft disconnect, so the device reconnects on its own timer.
 - The legacy WinMM API lets only one application open a MIDI port, so control goes over CDC, not MIDI. Control over MIDI is a supplement for cases where the controlling application can have the port to itself, or where CDC is not available.
@@ -114,5 +114,5 @@ These were left to the implementation. The decisions are in [firmware.md](firmwa
 - VID/PID and device names (pid.codes test PID during development)
 - Command syntax and reply format
 - Audio bit depth (16-bit only, or 24-bit as well)
-- Default behaviour parameters (sweep range and period, MIDI rate and channel)
-- The embedded SMF and test audio material
+- Default behaviour parameters (MIDI rate and channel)
+- The embedded SMF

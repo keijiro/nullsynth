@@ -1,22 +1,23 @@
 #include <math.h>
 #include <string.h>
 
+#include "clip.h"
 #include "gen.h"
 #include "hardware/sync.h"
 #include "pico/multicore.h"
 #include "pico/rand.h"
 #include "pico/stdlib.h"
+#include "resample.h"
 
 //----------------------------------------------------------------------------
 // Default behaviour parameters
 //----------------------------------------------------------------------------
 
-// Logarithmic sine sweep on both channels, restarting every period
-#define SWEEP_F0          20.0f
-#define SWEEP_F1          20000.0f
-#define SWEEP_PERIOD_SEC  10
-#define SWEEP_BLOCK       16     // frequency is updated every SWEEP_BLOCK samples
-#define SWEEP_SHIFT       1      // amplitude: -6 dBFS
+// Audio is generated in blocks of this many frames
+#define AUDIO_BLOCK       16
+
+// Amplitude of the tones: -6 dBFS
+#define TONE_SHIFT        1
 
 // Random MIDI: note on/off pairs and CCs on channel 1
 #define MIDI_CHANNEL      0
@@ -40,7 +41,7 @@ static volatile uint32_t audio_w, audio_r;      // free-running indices
 
 static volatile uint32_t cfg_req_seq, cfg_ack_seq;
 static volatile uint32_t cfg_rate = 48000;
-static volatile gen_audio_signal_t cfg_signal = GEN_AUDIO_SWEEP;
+static volatile gen_audio_signal_t cfg_signal = GEN_AUDIO_CLIP;
 static volatile uint32_t cfg_tone_hz[2] = { 1000, 1500 };
 static volatile uint32_t cfg_flush_point;       // audio_w when the config was applied
 static uint32_t consumer_seq;                   // core0 only
@@ -181,62 +182,71 @@ static inline int32_t sine_q23(uint32_t phase) {
     return a + (((b - a) * frac) >> 15);
 }
 
+// The clip plays at its own rate as it is, and at the other rate through
+// the resampler, which gen_init() prepares for it
+typedef enum { CLIP_SILENT, CLIP_NATIVE, CLIP_RESAMPLED } clip_path_t;
+
+static uint32_t clip_rate;          // 0 if the clip is not valid
+static uint32_t clip_resample_rate; // rate the resampler was built for (0: none)
+
 static struct {
     uint32_t rate;
     gen_audio_signal_t signal;
-    uint32_t phase;
-    float inc, inc_start, inc_ratio;
-    uint32_t block, blocks_per_period;
+    clip_path_t clip_path;
     uint32_t tone_phase[2], tone_inc[2];
 } au;
 
 static void audio_apply_config(void) {
     au.rate = cfg_rate;
     au.signal = cfg_signal;
-    au.phase = 0;
-    au.blocks_per_period = SWEEP_PERIOD_SEC * au.rate / SWEEP_BLOCK;
-    au.inc_start = SWEEP_F0 * 4294967296.0f / (float)au.rate;
-    au.inc_ratio = powf(SWEEP_F1 / SWEEP_F0, 1.0f / (float)au.blocks_per_period);
-    au.inc = au.inc_start;
-    au.block = 0;
+
+    // The clip starts from the beginning on every configuration change
+    au.clip_path = CLIP_SILENT;
+    if (au.signal == GEN_AUDIO_CLIP) {
+        clip_rewind();
+        if (clip_rate != 0 && au.rate == clip_rate) {
+            au.clip_path = CLIP_NATIVE;
+        } else if (clip_resample_rate != 0 && au.rate == clip_resample_rate) {
+            resample_start(clip_read);
+            au.clip_path = CLIP_RESAMPLED;
+        }
+    }
+
     for (int c = 0; c < 2; c++) {
         au.tone_phase[c] = 0;
         au.tone_inc[c] = (uint32_t)(((uint64_t)cfg_tone_hz[c] << 32) / au.rate);
     }
 }
 
-// Generates one block of frames into the ring if there is room
+// Generates one block of frames into the ring if there is room. audio_w
+// only moves in whole blocks, so a block never wraps around the ring.
 static void audio_fill(void) {
     const uint32_t w = audio_w;
-    if (AUDIO_RING_FRAMES - (w - audio_r) < SWEEP_BLOCK) return;
+    if (AUDIO_RING_FRAMES - (w - audio_r) < AUDIO_BLOCK) return;
 
-    const uint32_t inc = (uint32_t)au.inc;
-    for (int i = 0; i < SWEEP_BLOCK; i++) {
-        int32_t l = 0, r = 0;
-        if (au.signal == GEN_AUDIO_SWEEP) {
-            l = r = sine_q23(au.phase) * (256 >> SWEEP_SHIFT); // Q23 -> Q31 with gain
-            au.phase += inc;
-        } else if (au.signal == GEN_AUDIO_TONES) {
-            l = sine_q23(au.tone_phase[0]) * (256 >> SWEEP_SHIFT);
-            r = sine_q23(au.tone_phase[1]) * (256 >> SWEEP_SHIFT);
+    int32_t (*const out)[2] = &audio_ring[w & (AUDIO_RING_FRAMES - 1)];
+    if (au.signal == GEN_AUDIO_CLIP && au.clip_path == CLIP_NATIVE) {
+        int16_t pcm[AUDIO_BLOCK][2];
+        clip_read(&pcm[0][0], AUDIO_BLOCK);
+        for (int i = 0; i < AUDIO_BLOCK; i++) {
+            out[i][0] = (int32_t)((uint32_t)(int32_t)pcm[i][0] << 16); // 16-bit -> Q31, unchanged
+            out[i][1] = (int32_t)((uint32_t)(int32_t)pcm[i][1] << 16);
+        }
+    } else if (au.signal == GEN_AUDIO_CLIP && au.clip_path == CLIP_RESAMPLED) {
+        resample_run(out, AUDIO_BLOCK);
+    } else if (au.signal == GEN_AUDIO_TONES) {
+        for (int i = 0; i < AUDIO_BLOCK; i++) {
+            out[i][0] = sine_q23(au.tone_phase[0]) * (256 >> TONE_SHIFT); // Q23 -> Q31 with gain
+            out[i][1] = sine_q23(au.tone_phase[1]) * (256 >> TONE_SHIFT);
             au.tone_phase[0] += au.tone_inc[0];
             au.tone_phase[1] += au.tone_inc[1];
         }
-        const uint32_t idx = (w + i) & (AUDIO_RING_FRAMES - 1);
-        audio_ring[idx][0] = l;
-        audio_ring[idx][1] = r;
-    }
-
-    if (au.signal == GEN_AUDIO_SWEEP) {
-        au.inc *= au.inc_ratio;
-        if (++au.block >= au.blocks_per_period) {
-            au.block = 0;
-            au.inc = au.inc_start;
-        }
+    } else {
+        memset(out, 0, AUDIO_BLOCK * sizeof(*out));
     }
 
     __dmb();
-    audio_w = w + SWEEP_BLOCK;
+    audio_w = w + AUDIO_BLOCK;
 }
 
 //----------------------------------------------------------------------------
@@ -346,6 +356,17 @@ static void core1_main(void) {
 void gen_init(void) {
     rng_state = get_rand_32() | 1;
     sine_table_init();
+
+    // The device streams at 44.1 or 48 kHz; the clip is made for one of
+    // them, and the resampler covers the other
+    clip_init();
+    clip_info_t info;
+    clip_get_info(&info);
+    if (info.valid) {
+        clip_rate = info.rate;
+        const uint32_t other = info.rate == 48000 ? 44100 : 48000;
+        if (resample_init(info.rate, other)) clip_resample_rate = other;
+    }
 }
 
 void gen_launch(void) {

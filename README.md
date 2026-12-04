@@ -14,7 +14,7 @@ The device is class compliant: it works with the operating system's standard dri
 | USB MIDI 1.0 | One input and one output port (more in other [profiles](doc/usage.md#profiles)) |
 | CDC-ACM (serial port) | Text commands that start and stop tests, and statistics (the main control route) |
 
-While no test is running, the device does something by default: it sends random notes and CCs on MIDI channel 1, sends a logarithmic sine sweep (20 Hz to 20 kHz over 10 s, −6 dBFS) on the audio input, and discards whatever the host plays or sends.
+While no test is running, the device does something by default: it sends random notes and CCs on MIDI channel 1, plays an embedded audio clip in a loop on the audio input, and discards whatever the host plays or sends.
 
 ## Features
 
@@ -49,7 +49,7 @@ While no test is running, the device does something by default: it sends random 
 - An RP2040 board and a USB cable. No other parts are needed. The firmware has been tested on the Seeed Studio XIAO RP2040, which is the default target. RP2350 boards (Raspberry Pi Pico 2 and others) are not supported.
 - To build: [Pico SDK] 2.2.0 or later, the Arm GNU Toolchain, CMake and Ninja
 - To flash: [picotool], or a file copy onto the bootloader drive
-- Python 3 for the command-line helper (standard library only)
+- Python 3 for the command-line helper and the clip converter (standard library only)
 
 [Pico SDK]: https://github.com/raspberrypi/pico-sdk
 [picotool]: https://github.com/raspberrypi/picotool

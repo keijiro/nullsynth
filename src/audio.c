@@ -104,7 +104,7 @@ static void loop_reset(void) {
 
 static gen_audio_signal_t generator_signal(void) {
     switch (st.mode) {
-    case AUDIO_MODE_DEFAULT: return GEN_AUDIO_SWEEP;
+    case AUDIO_MODE_DEFAULT: return GEN_AUDIO_CLIP;
     case AUDIO_MODE_TONES:   return GEN_AUDIO_TONES;
     default:                 return GEN_AUDIO_SILENCE;
     }

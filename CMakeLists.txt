@@ -9,9 +9,12 @@ endif()
 # Status LED: auto (from the board definition), ws2812, gpio or none
 set(NULLSYNTH_LED auto CACHE STRING "Status LED type: auto, ws2812, gpio or none")
 set_property(CACHE NULLSYNTH_LED PROPERTY STRINGS auto ws2812 gpio none)
+
+# The clip played by default: a QOA file made by tools/make_clip.py
+set(NULLSYNTH_CLIP ${CMAKE_CURRENT_LIST_DIR}/data/default_clip.qoa CACHE FILEPATH "QOA clip to embed")
 include(pico_sdk_import.cmake)
 
-project(nullsynth VERSION 0.2.0 LANGUAGES C CXX ASM)
+project(nullsynth VERSION 0.3.0 LANGUAGES C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 pico_sdk_init()
@@ -24,6 +27,20 @@ if(NOT NULLSYNTH_LED MATCHES "^(auto|ws2812|gpio|none)$")
 endif()
 string(TOUPPER ${NULLSYNTH_LED} NULLSYNTH_LED_UPPER)
 
+# The clip is embedded with .incbin. Configuring again when it changes
+# re-checks it, and OBJECT_DEPENDS re-assembles clip.S.
+get_filename_component(NULLSYNTH_CLIP_PATH ${NULLSYNTH_CLIP} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_LIST_DIR})
+if(NOT EXISTS ${NULLSYNTH_CLIP_PATH})
+    message(FATAL_ERROR "Clip not found: ${NULLSYNTH_CLIP_PATH}\nMake one with tools/make_clip.py")
+endif()
+file(READ ${NULLSYNTH_CLIP_PATH} NULLSYNTH_CLIP_MAGIC LIMIT 4 HEX)
+if(NOT NULLSYNTH_CLIP_MAGIC STREQUAL "716f6166") # "qoaf"
+    message(FATAL_ERROR "Not a QOA file: ${NULLSYNTH_CLIP_PATH}\nMake one with tools/make_clip.py")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NULLSYNTH_CLIP_PATH})
+configure_file(src/clip.S.in ${CMAKE_CURRENT_BINARY_DIR}/clip.S @ONLY)
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/clip.S PROPERTIES OBJECT_DEPENDS ${NULLSYNTH_CLIP_PATH})
+
 add_executable(nullsynth
     src/main.c
     src/usb_descriptors.c
@@ -32,9 +49,12 @@ add_executable(nullsynth
     src/smf.c
     src/cmd.c
     src/gen.c
+    src/clip.c
+    src/resample.c
     src/led.c
     src/usbctl.c
     ${CMAKE_CURRENT_BINARY_DIR}/test_song.c
+    ${CMAKE_CURRENT_BINARY_DIR}/clip.S
 )
 
 # The SMF played by "midi smf", embedded as a byte array

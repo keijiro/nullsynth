@@ -8,7 +8,8 @@
 
 typedef enum {
     GEN_AUDIO_SILENCE = 0,
-    GEN_AUDIO_SWEEP,  // logarithmic sine sweep, same on both channels
+    GEN_AUDIO_CLIP,   // the default clip in a loop, from its start (resampled
+                      // when the rate is not the clip's own)
     GEN_AUDIO_TONES,  // a fixed sine per channel (gen_audio_set_tones)
 } gen_audio_signal_t;
 

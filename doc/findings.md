@@ -130,3 +130,17 @@ Measured with `tools/macos/audiotest` on this Mac:
 - CoreMIDI keeps the device name from the first time it saw a device and does not take a changed product string. After the rename to NullSynth, Core Audio and the USB registry showed `NullSynth`, but the MIDI source stayed `MIDI Audio Tester`. The saved names are in `~/Library/Preferences/ByHost/com.apple.MIDI.<UUID>.plist`. To pick up a new name, disconnect the device, delete its entries in Audio MIDI Setup's MIDI Studio window, and connect it again. A CI host that saw an older firmware needs the same cleanup.
 - The CDC port reappears about 1.5–2 s after the device connects again; the MIDI ports and the audio device are back by then too.
 - An ffmpeg avfoundation recording that is running when the device disconnects stops receiving data and hangs for good; it even ignores SIGTERM. The device itself comes back configured and streams normally afterwards.
+
+### Default clip on macOS
+
+Recorded with ffmpeg (avfoundation) from the device and compared with the converter's decoded clip (`make_clip.py --reference`) and with the resampler built for the computer:
+
+| Stream | Result |
+|---|---|
+| 48 kHz, 16-bit, 25 s (two loop points) | Every frame matches the decoded clip |
+| 48 kHz, 24-bit, 12 s | Every frame matches; the low 8 bits are always zero |
+| 44.1 kHz, 16-bit, 25 s (two loop points) | Every frame matches the same resampler compiled for the computer: the coefficients computed with the RP2040's float library came out the same |
+
+- No input underruns at either rate while recording, with the default MIDI pattern running on core1 at the same time. `audiotest tones`, `rate`, `latency` and `loopback` pass as before.
+- Against afconvert's best resampler (`--src-complexity bats`), the device's 48 → 44.1 kHz output of the clip has an SNR of 52.8 dB. The difference lies almost all above 17 kHz, in the filter's transition band.
+- The first recorded frame is 1836 to 2008 frames into the stream, as in PicoTape: ffmpeg drops about 42 ms at the start. The stream itself starts at the clip's first frame.
