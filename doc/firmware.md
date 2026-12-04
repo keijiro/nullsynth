@@ -1,6 +1,6 @@
 # NullSynth Firmware
 
-The firmware turns an RP2040 board (tested on the XIAO RP2040, the default `PICO_BOARD`) into a class-compliant USB composite device: UAC2 audio (stereo in and out), USB MIDI 1.0 and a CDC-ACM command port. It implements [spec.md](spec.md). This page records how the current version (0.1.0) does it and which open items of the spec were decided.
+The firmware turns an RP2040 board (tested on the XIAO RP2040, the default `PICO_BOARD`) into a class-compliant USB composite device: UAC2 audio (stereo in and out), USB MIDI 1.0 and a CDC-ACM command port. It implements [spec.md](spec.md). This page records how the current version (0.2.0) does it and which open items of the spec were decided.
 
 ## Status
 
@@ -9,6 +9,7 @@ The firmware turns an RP2040 board (tested on the XIAO RP2040, the default `PICO
 | Composite device (UAC2 + MIDI + CDC), class drivers only | Done, verified on macOS |
 | 1200 bps touch to BOOTSEL, `reboot`, watchdog | Done, verified on macOS |
 | Command interface: `help` `version` `status` `stats` `stop` `audio` `midi` `usb` `reboot` | Done |
+| Commands over MIDI SysEx | Done, verified on macOS |
 | Default behaviour: random MIDI, sine sweep, discard input | Done, verified on macOS |
 | MIDI test functions: echo, sweep, SMF with clock, flood | Done, verified on macOS |
 | Re-enumeration with other MIDI port counts and names (profiles, one PID each) | Done, verified on macOS |
@@ -40,11 +41,11 @@ The firmware turns an RP2040 board (tested on the XIAO RP2040, the default `PICO
 | `src/usb_descriptors.c/.h` | Device, configuration (assembled at runtime from the profile), BOS and string descriptors; host OS guess |
 | `src/tusb_config.h` | TinyUSB configuration |
 | `src/audio.c/.h` | UAC2 control requests, device→host packet builder, host→device reader, feedback, audio test modes |
-| `src/midi.c/.h` | Core0 MIDI task: default behaviour and the MIDI tests, output queue, markers |
+| `src/midi.c/.h` | Core0 MIDI task: default behaviour and the MIDI tests, output queue, markers, SysEx commands and their replies |
 | `src/smf.c/.h` | Standard MIDI File reader (format 0 and 1, tracks merged in time order) |
 | `src/test_song.c.in` | Template CMake fills with the bytes of `data/test_song.mid` |
 | `src/gen.c/.h` | Core1: sweep and tone generator and the default MIDI pattern, with lock-free queues to core0 |
-| `src/cmd.c/.h` | CDC command parser, replies, notifications, 1200 bps touch, reboot |
+| `src/cmd.c/.h` | Command parser (CDC and MIDI), replies, notifications, 1200 bps touch, reboot |
 | `src/usbctl.c/.h` | Soft disconnect, reconnect and profile changes on timers |
 | `src/led.c/.h`, `src/ws2812.pio` | Status LED |
 | `src/stats.h` | Counters for the `stats` command |
@@ -79,9 +80,9 @@ Line-based ASCII on the CDC port. Commands end with LF (CR is ignored). Every co
 | Command | Reply |
 |---|---|
 | `help` | `OK` followed by the command names |
-| `version` | `OK version=0.1.0 serial=<id> vid=1209 pid=0001` |
+| `version` | `OK version=0.2.0 serial=<id> vid=1209 pid=0001` |
 | `status` | `OK audio=<mode> drift=0 inject=off midi=<mode> profile=0 rate=48000 out_alt=1 out_bits=16 in_alt=0 in_bits=0 out_mute=0 out_vol=0 in_mute=0 in_vol=0 fb=0x00300000 host=macos reset=power uptime_ms=...` (`audio` is `default`, `loopback`, `latency` or `tones`; `drift` in ppm; `inject` is `off`, `drop/<every>` or `dup/<every>`; `midi` is `default`, `echo`, `sweep`, `smf` or `flood`; `*_vol` in 1/256 dB; `fb` in 16.16; `reset` is `power`, `soft` or `watchdog`) |
-| `stats` | `OK` followed by every counter in `src/stats.h` and `midi_gen_drops` |
+| `stats` | `OK` followed by every counter in `src/stats.h` and `midi_gen_drops`. `midi_rx_sysex_drops` counts received SysEx messages that were not commands (also cut-off ones); `midi_commands` counts commands received over MIDI (`commands` counts both routes) |
 | `stats reset` | Clears the counters |
 | `stop` | Returns audio and MIDI to the default behaviour, and clears the drift and the injection |
 | `audio loopback` | Sends the output back on the input |
@@ -99,7 +100,26 @@ Line-based ASCII on the CDC port. Commands end with LF (CR is ignored). Every co
 | `reboot` | Replies, then restarts the firmware |
 | `reboot bootsel` | Replies, then restarts into the UF2 bootloader (same as the 1200 bps touch) |
 
-A `midi` command replaces any MIDI test that is running. Tests that end by themselves send `EVT midi <test> done packets=<n> ms=<t>` and return to the default behaviour; `packets` counts the USB-MIDI packets between the markers, `ms` the time from the start to the end marker.
+A `midi` command replaces any MIDI test that is running. Tests that end by themselves send `EVT midi <test> done packets=<n> ms=<t>` and return to the default behaviour; `packets` counts the USB-MIDI packets between the markers (replies sent in between not included), `ms` the time from the start to the end marker.
+
+### Commands over MIDI
+
+The same commands are accepted as MIDI SysEx, for hosts that cannot open the CDC port. The parser, the commands, their arguments and their errors are the same as on CDC.
+
+```
+F0 7D "NullSynth cmd " <command> F7      host -> device
+F0 7D "NullSynth " <reply line> F7       device -> host
+```
+
+- `<command>` is one command line without LF: ASCII 0x20–0x7E, at most 127 characters, one command per message. `7D` is the non-commercial manufacturer ID, the same as in the markers.
+- Every command gets exactly one reply, in the order received, on the cable it came in on. The reply is `NullSynth OK ...` or `NullSynth ERR <reason>`; markers (`NullSynth <test> start|end`) differ in the second word. Input CDC ignores is answered: `ERR empty command` (empty or blank), `ERR bad character` (a byte outside 0x20–0x7E) and `ERR line too long` (128 characters or more).
+- **Loop prevention**: SysEx that does not start with `F0 7D "NullSynth cmd "` gets no answer of any kind. A host app with MIDI thru on sends the device's replies and markers back to it; answering them would start an endless exchange of `ERR` replies.
+- Accepted in every MIDI mode (default, echo, the generated tests, and while a test starts or finishes) and on every cable (all ports of profiles 1–3). Each cable assembles its own message. The header is matched as the bytes arrive, and only the text after it is stored; other SysEx is let through without being stored. A SysEx cut off by a new F0 on the same cable, or by a message other than real-time, is dropped without a reply. While echo waits to start, input is not read, so a command waits too (briefly).
+- **EVT**: once a command has come in over MIDI, `EVT` lines are also sent over MIDI (as `F0 7D "NullSynth EVT ..." F7`) on the cable of the last such command, as well as on CDC as usual. This lasts until the next reset; `usb disconnect` and `usb profile` keep it.
+- **During tests**: replies and EVT go into the test output between whole messages, so they never split a SysEx of the test (a marker, or a SysEx from the song). While a reply waits for room in the output queue, the tests stop producing (input is still read), so that a reply gets through even during `flood`. Hosts checking a test should skip `F0 7D "NullSynth OK|ERR|EVT ..." F7`.
+- Replies wait in a 2 KB queue; a reply that does not fit is dropped and counted in `midi_tx_drops`. A reply is cut to 753 characters, the most that fits in the output queue (the longest reply, `stats`, stays below that even with every counter at its maximum).
+- `usb disconnect`, `usb profile` and `reboot` wait until a reply sent over MIDI has reached TinyUSB, then 20 ms more for it to leave the FIFO, but never more than 300 ms. `reboot` and `reboot bootsel` are allowed over MIDI: re-plugging the board undoes them.
+- The status LED flashes white for commands from either route.
 
 ## MIDI tests
 
@@ -109,9 +129,11 @@ Each generated test (all but echo) is framed by two SysEx markers, `F0 7D "NullS
 
 A test that is stopped or replaced still sends what it has queued, so a long SysEx is never cut off, then its cleanup and the end marker. The default pattern resumes only after the queue has drained, so it never overtakes the end marker.
 
+Replies to commands received over MIDI share the queue; see [Commands over MIDI](#commands-over-midi).
+
 | Test | Output |
 |---|---|
-| `echo` | Every received USB-MIDI packet is sent back unchanged (cable number and CIN included). Input is read only while the queue has room, so a fast sender is throttled through NAKs. No markers: the host sends its own marker and ignores what arrives before its echo |
+| `echo` | Every received channel, system common and real-time message is sent back unchanged as its USB-MIDI packet (cable number and CIN included). SysEx is not sent back: commands are executed, other SysEx is dropped and counted in `midi_rx_sysex_drops`. Input is read only while the queue has room, so a fast sender is throttled through NAKs. No markers: the host sends its own marker (not SysEx; `miditest` uses three poly key pressure messages on channel 16) and ignores what arrives before its echo |
 | `sweep` | Per channel 1 to 16, in order: CC 0–119 with value = controller number (120); CC 1 values 0–127, then 0 (129); pitch bend 0, 128, …, 16256, 16383, then 8192 (130); channel pressure 0–127, then 0 (129); poly key pressure notes 0–127 with pressure = note (128); poly key pressure on note 60, 0–127, then 0 (129). 765 messages per channel, 12,240 in all |
 | `smf` | Start (FA), then the song's events with 24 clocks (F8) per quarter note following its tempo map, and Stop (FC) at the end of the longest track. At equal times a clock goes before the song's events. When stopped early, every sounding note gets a note-off before Stop |
 | `flood` | Message *i* (from 0) is a pitch bend on channel `(i >> 14) & 15` with value `i & 0x3fff`, so the host can check order and loss |
@@ -142,11 +164,11 @@ A profile sets the MIDI port count and names. Each has its own PID, because Wind
 | 2 | `0x0003` | 8 | None (host default) |
 | 3 | `0x0004` | 3 | `日本語ポート`, `Ünïcödé Pört`, `🎹 Keys ♪` (UTF-16 with a surrogate pair) |
 
-Port *n* is USB-MIDI cable *n − 1*. The generated MIDI tests use cable 0; echo returns every packet on the cable it came in on.
+Port *n* is USB-MIDI cable *n − 1*. The generated MIDI tests use cable 0; echo returns every packet on the cable it came in on, and a command received over MIDI is answered on its cable.
 
 ## Soft disconnect
 
-`usb disconnect` and `usb profile` remove the D+ pull-up 50 ms after the reply, so that the reply goes out first, and set it again when the time is up. The CDC port disappears meanwhile, so nothing can be sent to the device; it reconnects on its own timer. The firmware keeps running: test modes, drift and injection settings stay as they are. When the host configures the device again, the streaming state is reset (a bus reset does not call TinyUSB's unmount callback, so this happens in the mount callback). The host OS guess stays frozen across a soft disconnect.
+`usb disconnect` and `usb profile` remove the D+ pull-up 50 ms after the reply, so that the reply goes out first, and set it again when the time is up. A reply sent over MIDI can take longer behind test output, so the device also waits until it has reached TinyUSB and 20 ms more (300 ms at most). The CDC port disappears meanwhile, so nothing can be sent to the device; it reconnects on its own timer. The firmware keeps running: test modes, drift and injection settings stay as they are. When the host configures the device again, the streaming state is reset (a bus reset does not call TinyUSB's unmount callback, so this happens in the mount callback). The host OS guess stays frozen across a soft disconnect.
 
 ### 1200 bps touch
 

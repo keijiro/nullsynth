@@ -11,7 +11,7 @@ set(NULLSYNTH_LED auto CACHE STRING "Status LED type: auto, ws2812, gpio or none
 set_property(CACHE NULLSYNTH_LED PROPERTY STRINGS auto ws2812 gpio none)
 include(pico_sdk_import.cmake)
 
-project(nullsynth VERSION 0.1.0 LANGUAGES C CXX ASM)
+project(nullsynth VERSION 0.2.0 LANGUAGES C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 pico_sdk_init()

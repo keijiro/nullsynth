@@ -53,6 +53,7 @@ If nothing works, hold **B** and press **R** on the board to enter BOOTSEL manua
 python3 tools/nullsynth.py status          # one command, prints the reply
 python3 tools/nullsynth.py stats reset
 python3 tools/nullsynth.py --listen 10     # print EVT lines for 10 s
+python3 tools/nullsynth.py --sysex status  # the command as MIDI SysEx (hex), nothing sent
 ```
 
 `nullsynth.py` uses only the Python standard library (no pyserial).
@@ -66,7 +67,8 @@ Small Swift tools in `tools/macos/`, built with `swiftc -O -o <name> tools/macos
 | `cafmt "NullSynth" [rate] [bits]` | Show or set the Core Audio sample rate and physical bit depth (the shown value may lag a set by a moment) |
 | `caplay "NullSynth" <seconds> <freq>` | Play a sine to the device's output |
 | `midimon [seconds]` | Print the MIDI the device sends |
-| `miditest echo [sysex_bytes ...]` / `sweep [interval_us]` / `smf` / `flood [count]` / `abort` / `ports [count]` | Run a MIDI test over CDC and check what arrives between the markers. Exits with 1 on failure |
+| `miditest echo` / `sweep [interval_us]` / `smf` / `flood [count]` / `abort` / `ports [count]` | Run a MIDI test over CDC and check what arrives between the markers. Exits with 1 on failure |
+| `miditest cmd` | Check commands over MIDI SysEx: replies and errors, no answer to other SysEx, a reply during `flood`, `stop` during echo, `usb disconnect`. Reboots the device over CDC at the end. Exits with 1 on failure |
 | `audiotest [--bits 16\|24] loopback [s]` / `latency [n]` / `tones [l r]` / `drift <ppm> [s]` / `inject <drop\|dup> [every] [s]` / `rate` | Run an audio test over CDC with a Core Audio IOProc that plays and records at once, and check the result. Exits with 1 on failure |
 
 After `usb profile <n>` or `usb disconnect`, wait until the CDC port is back (about 1.5–2 s after the reconnect on macOS) before sending the next command.

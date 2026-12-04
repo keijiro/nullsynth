@@ -17,9 +17,12 @@
 
 extern const char* g_reset_reason;
 
-#define LINE_MAX  128
+#define LINE_MAX  CMD_LINE_MAX
 #define MAX_ARGS  8
 #define REPLY_MAX 768
+
+#define NO_CABLE  -1
+#define REPLY_WAIT_MAX_MS 300 // longest wait for MIDI replies before a reboot
 
 static char line[LINE_MAX];
 static size_t line_len;
@@ -29,16 +32,23 @@ static struct {
     bool pending;
     bool bootsel;
     absolute_time_t at;
+    absolute_time_t limit;
 } reboot;
 
 static absolute_time_t last_command;
+
+// Where the reply to the command being executed goes: the MIDI cable it came
+// in on, or NO_CABLE for CDC
+static int reply_cable = NO_CABLE;
+// Cable of the last command received over MIDI; EVT lines go there as well
+static int notify_cable = NO_CABLE;
 
 //----------------------------------------------------------------------------
 // Output
 //----------------------------------------------------------------------------
 
-// Sends one line, or drops it whole when the host is not reading
-static void send_line(const char* text, size_t len) {
+// Sends one line on CDC, or drops it whole when the host is not reading
+static void send_cdc(const char* text, size_t len) {
     if (tud_cdc_write_available() < len + 1) {
         tud_cdc_write_flush();
         if (tud_cdc_write_available() < len + 1) {
@@ -51,13 +61,26 @@ static void send_line(const char* text, size_t len) {
     tud_cdc_write_flush();
 }
 
-static void vsend(const char* prefix, const char* fmt, va_list ap) {
-    static char buf[REPLY_MAX];
-    size_t len = (size_t)snprintf(buf, sizeof(buf), "%s", prefix);
-    const int n = vsnprintf(buf + len, sizeof(buf) - len, fmt, ap);
+// Sends a reply to wherever the current command came from
+static void send_line(const char* text, size_t len) {
+    if (reply_cable == NO_CABLE)
+        send_cdc(text, len);
+    else
+        midi_send_text((uint8_t)reply_cable, text, len);
+}
+
+static char line_buf[REPLY_MAX];
+
+static size_t format_line(const char* prefix, const char* fmt, va_list ap) {
+    size_t len = (size_t)snprintf(line_buf, sizeof(line_buf), "%s", prefix);
+    const int n = vsnprintf(line_buf + len, sizeof(line_buf) - len, fmt, ap);
     if (n > 0) len += (size_t)n;
-    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
-    send_line(buf, len);
+    if (len >= sizeof(line_buf)) len = sizeof(line_buf) - 1;
+    return len;
+}
+
+static void vsend(const char* prefix, const char* fmt, va_list ap) {
+    send_line(line_buf, format_line(prefix, fmt, ap));
 }
 
 static void reply_ok(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -81,11 +104,14 @@ static void reply_err(const char* fmt, ...) {
 }
 
 void cmd_notify(const char* fmt, ...) {
-    if (!tud_cdc_connected()) return;
+    const bool cdc = tud_cdc_connected();
+    if (!cdc && notify_cable == NO_CABLE) return;
     va_list ap;
     va_start(ap, fmt);
-    vsend("EVT ", fmt, ap);
+    const size_t len = format_line("EVT ", fmt, ap);
     va_end(ap);
+    if (cdc) send_cdc(line_buf, len);
+    if (notify_cable != NO_CABLE) midi_send_text((uint8_t)notify_cable, line_buf, len);
 }
 
 //----------------------------------------------------------------------------
@@ -96,6 +122,7 @@ static void schedule_reboot(bool bootsel, uint32_t delay_ms) {
     reboot.pending = true;
     reboot.bootsel = bootsel;
     reboot.at = make_timeout_time_ms(delay_ms);
+    reboot.limit = make_timeout_time_ms(delay_ms + REPLY_WAIT_MAX_MS);
 }
 
 bool cmd_reboot_pending(void) {
@@ -353,6 +380,32 @@ static void execute(char* text) {
     reply_err("unknown command: %s", argv[0]);
 }
 
+void cmd_execute_midi(const char* text, size_t len, uint8_t cable) {
+    g_stats.midi_commands++;
+    notify_cable = cable;
+    reply_cable = cable;
+
+    bool blank = true, bad = false;
+    for (size_t i = 0; i < len && i < LINE_MAX - 1; i++) {
+        if (text[i] < 0x20 || text[i] > 0x7e) bad = true;
+        else if (text[i] != ' ') blank = false;
+    }
+    if (len >= LINE_MAX) {
+        reply_err("line too long");
+    } else if (bad) {
+        reply_err("bad character");
+    } else if (blank) {
+        reply_err("empty command");
+    } else {
+        char buf[LINE_MAX];
+        memcpy(buf, text, len);
+        buf[len] = '\0';
+        execute(buf);
+    }
+
+    reply_cable = NO_CABLE;
+}
+
 //----------------------------------------------------------------------------
 // Task
 //----------------------------------------------------------------------------
@@ -367,7 +420,13 @@ bool cmd_recent_activity(void) {
 }
 
 void cmd_task(void) {
-    if (reboot.pending && time_reached(reboot.at)) do_reboot();
+    if (reboot.pending && time_reached(reboot.at)) {
+        // A reply sent over MIDI goes out first, unless the output is stuck
+        if (midi_replies_pending() && !time_reached(reboot.limit))
+            reboot.at = make_timeout_time_ms(20);
+        else
+            do_reboot();
+    }
 
     while (tud_cdc_available()) {
         char buf[64];

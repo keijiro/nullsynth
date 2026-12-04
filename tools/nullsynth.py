@@ -5,6 +5,7 @@ Usage:
   nullsynth.py [--port PORT] COMMAND [ARGS...]   send one command, print the reply
   nullsynth.py [--port PORT] --listen SECONDS    print asynchronous EVT lines
   nullsynth.py [--port PORT] --bootsel           1200 bps touch (reboot to BOOTSEL)
+  nullsynth.py --sysex COMMAND [ARGS...]         print the command as MIDI SysEx (hex)
 
 Only the Python standard library is used (POSIX termios), so it runs on
 macOS and Linux without pyserial.
@@ -82,6 +83,16 @@ class Port:
                 return line, events
 
 
+def sysex(text):
+    """The command as MIDI SysEx: F0 7D "NullSynth cmd " <text> F7."""
+    if not all(0x20 <= ord(c) <= 0x7E for c in text):
+        sys.exit("error: only ASCII characters 0x20-0x7E are allowed")
+    if len(text) > 127:
+        sys.exit("error: longer than 127 characters")
+    data = b"\xf0\x7dNullSynth cmd " + text.encode() + b"\xf7"
+    return " ".join("%02X" % b for b in data)
+
+
 def bootsel(path):
     fd = open_port(path, termios.B1200)
     os.close(fd)  # HUPCL drops DTR on close
@@ -92,8 +103,14 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--listen", type=float, metavar="SECONDS")
     ap.add_argument("--bootsel", action="store_true")
+    ap.add_argument("--sysex", action="store_true",
+                    help="print the command as MIDI SysEx and exit (no port is opened)")
     ap.add_argument("command", nargs="*")
     args = ap.parse_args()
+
+    if args.sysex:
+        print(sysex(" ".join(args.command)))
+        return
 
     path = args.port or find_port()
     if args.bootsel:

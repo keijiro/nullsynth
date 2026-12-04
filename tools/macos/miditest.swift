@@ -1,15 +1,20 @@
 // miditest: runs a MIDI test of NullSynth and checks what arrives.
 //
-//   miditest echo [sysex_bytes ...]   echo of every message type and of SysEx
-//                                     with the given payload sizes
+//   miditest echo                     echo of every message type but SysEx;
+//                                     SysEx must not come back
 //   miditest sweep [interval_us]      CC / pitch bend / aftertouch sweeps
 //   miditest smf                      embedded song with MIDI clock
 //   miditest flood [count]            maximum throughput
 //   miditest abort                    song stopped halfway: cleanup and resume
-//   miditest ports [count]            port names, and echo through each port
+//   miditest ports [count]            port names, and echo and a command
+//                                     through each port
+//   miditest cmd                      commands over MIDI SysEx (reboots the
+//                                     device at the end)
 //
 // It starts the test over the CDC port (the only usbmodem device), listens
-// on the device's MIDI source, and exits with 1 if the check fails.
+// on the device's MIDI source, and exits with 1 if the check fails. Replies
+// and notifications the device sends over MIDI (F0 7D "NullSynth OK|ERR|EVT
+// ..." F7) are left out of what the tests check.
 import CoreMIDI
 import Foundation
 
@@ -24,14 +29,18 @@ func fail(_ text: String) -> Never {
 // Command port (CDC)
 //----------------------------------------------------------------------------
 
+func cdcPorts() -> [String] {
+    let items = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
+    return items.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
+}
+
 final class CommandPort {
     let fd: Int32
     var buffer = [UInt8]()
     var events = [String]()
 
     init() {
-        let items = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-        let ports = items.filter { $0.hasPrefix("cu.usbmodem") }.sorted()
+        let ports = cdcPorts()
         guard ports.count == 1 else { fail("error: expected one CDC port, found \(ports)") }
         fd = open("/dev/" + ports[0], O_RDWR | O_NOCTTY | O_NONBLOCK)
         guard fd >= 0 else { fail("error: cannot open /dev/\(ports[0])") }
@@ -112,6 +121,8 @@ final class Receiver {
     private var bytesReceived = 0
 
     init() { mach_timebase_info(&timebase) }
+
+    func clear() { lock.lock(); messages.removeAll(); lock.unlock() }
 
     func feed(_ bytes: UnsafeRawBufferPointer, hostTime: UInt64) {
         let t = hostTime * UInt64(timebase.numer) / UInt64(timebase.denom)
@@ -232,8 +243,18 @@ func marker(_ text: String) -> [UInt8] {
     [0xF0, 0x7D] + Array(text.utf8) + [0xF7]
 }
 
+// Text of a reply or notification the device sends over MIDI
+// (F0 7D "NullSynth OK|ERR|EVT ..." F7), without "NullSynth "
+func replyText(_ bytes: [UInt8]) -> String? {
+    let prefix = Array("NullSynth ".utf8)
+    guard bytes.count >= 2 + prefix.count + 3, bytes[0] == 0xF0, bytes[1] == 0x7D, bytes.last == 0xF7,
+          Array(bytes[2..<(2 + prefix.count)]) == prefix else { return nil }
+    let text = String(decoding: bytes[(2 + prefix.count)..<(bytes.count - 1)], as: UTF8.self)
+    return ["OK", "ERR", "EVT"].contains(where: { text == $0 || text.hasPrefix($0 + " ") }) ? text : nil
+}
+
 // Waits for the device's "NullSynth <test> end" marker and returns the messages
-// between the start and end markers
+// between the start and end markers, without replies and notifications
 func capture(_ test: String, timeout: Double) -> [Message] {
     let start = marker("NullSynth \(test) start"), end = marker("NullSynth \(test) end")
     var result: [Message]?
@@ -241,7 +262,7 @@ func capture(_ test: String, timeout: Double) -> [Message] {
         let all = receiver.snapshot()
         guard let e = all.lastIndex(where: { $0.bytes == end }) else { return false }
         guard let s = all[..<e].lastIndex(where: { $0.bytes == start }) else { return false }
-        result = Array(all[(s + 1)..<e])
+        result = all[(s + 1)..<e].filter { replyText($0.bytes) == nil }
         return true
     }
     guard let result else { fail("FAIL: no '\(test)' markers within \(timeout) s (received \(receiver.count) messages)") }
@@ -263,20 +284,61 @@ func compare(_ got: [Message], _ expected: [[UInt8]]) -> Bool {
 
 func ms(_ ns: UInt64) -> Double { Double(ns) / 1e6 }
 
+// A command over MIDI: F0 7D "NullSynth cmd " <text> F7
+func commandSysEx(_ text: [UInt8]) -> [UInt8] {
+    marker("NullSynth cmd ").dropLast() + text + [0xF7]
+}
+
+// Replies and notifications received from index `from` on
+func replies(from: Int) -> [String] {
+    receiver.snapshot().dropFirst(from).compactMap { replyText($0.bytes) }
+}
+
+// Sends a command over MIDI and returns its OK/ERR reply (nil on timeout)
+func midiCommand(_ text: String, raw: [UInt8]? = nil, to dest: MIDIEndpointRef = destination,
+                 timeout: Double = 2) -> String? {
+    let from = receiver.count
+    send(commandSysEx(raw ?? Array(text.utf8)), to: dest)
+    var reply: String?
+    _ = wait(seconds: timeout) {
+        reply = replies(from: from).first { !$0.hasPrefix("EVT") }
+        return reply != nil
+    }
+    return reply
+}
+
+// Value of key=<n> in a reply line
+func value(_ line: String, _ key: String) -> Int? {
+    line.split(separator: " ").first { $0.hasPrefix(key + "=") }.flatMap { Int($0.dropFirst(key.count + 1)) }
+}
+
+// Three poly key pressure messages on channel 16 carrying a 21-bit nonce
+func syncMarker(_ nonce: UInt32) -> [[UInt8]] {
+    [[0xAF, 0x7D, UInt8((nonce >> 14) & 0x7F)], [0xAF, 0x7E, UInt8((nonce >> 7) & 0x7F)], [0xAF, 0x7F, UInt8(nonce & 0x7F)]]
+}
+
+// Index of the message after the sync marker, if it has come back
+func afterSync(_ all: [Message], _ sync: [[UInt8]]) -> Int? {
+    guard all.count >= sync.count else { return nil }
+    for i in 0...(all.count - sync.count) where (0..<sync.count).allSatisfy({ all[i + $0].bytes == sync[$0] }) {
+        return i + sync.count
+    }
+    return nil
+}
+
 //----------------------------------------------------------------------------
 // Tests
 //----------------------------------------------------------------------------
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let test = args.first else {
-    fail("usage: miditest echo [sysex_bytes ...] | sweep [interval_us] | smf | flood [count] | abort | ports [count]")
+    fail("usage: miditest echo | sweep [interval_us] | smf | flood [count] | abort | ports [count] | cmd")
 }
 let port = CommandPort()
 var passed = false
 
 switch test {
 case "echo":
-    let sizes = args.count > 1 ? args.dropFirst().map { Int($0) ?? 0 } : [0, 1, 2, 3, 4, 5, 6, 100, 1000, 10000, 65536]
     var messages = [[UInt8]]()
     for ch in UInt8(0)..<16 {
         messages += [[0x90 | ch, 60, 100], [0xA0 | ch, 60, 50], [0xB0 | ch, 7, 100 + ch],
@@ -284,37 +346,43 @@ case "echo":
     }
     messages += [[0xF1, 0x23], [0xF2, 0x10, 0x20], [0xF3, 5], [0xF6]]
     messages += [[0xF8], [0xFA], [0xFB], [0xFC], [0xFE], [0xFF]]
-    for size in sizes {
-        messages.append([0xF0] + (0..<size).map { UInt8(($0 * 7 + size) & 0x7F) } + [0xF7])
-    }
+    // SysEx that is not a command is dropped: sent between the others, none
+    // may come back, and each must be counted in midi_rx_sysex_drops
+    let sizes = [0, 1, 2, 3, 4, 5, 6, 100, 1000, 10000]
+    let sysex = sizes.map { size in [0xF0] + (0..<size).map { UInt8(($0 * 7 + size) & 0x7F) } + [0xF7] }
 
     print(port.command("midi echo"))
-    let nonce = String(UInt32.random(in: 0...UInt32.max), radix: 16)
-    let hostMarker = marker("host echo \(nonce)")
+    let sync = syncMarker(UInt32.random(in: 0..<(1 << 21)))
     let before = receiver.count
-    send(hostMarker)
-    guard wait(seconds: 3, until: { receiver.snapshot().contains { $0.bytes == hostMarker } }) else {
-        fail("FAIL: marker not echoed")
+    for m in sync { send(m) }
+    guard wait(seconds: 3, until: { afterSync(receiver.snapshot(), sync) != nil }) else {
+        fail("FAIL: sync marker not echoed")
     }
+    let drops0 = value(port.command("stats"), "midi_rx_sysex_drops") ?? 0
     let t0 = Date()
-    for m in messages { send(m) }
+    for (i, m) in messages.enumerated() {
+        send(m)
+        if i % 10 == 9 && i / 10 < sysex.count { send(sysex[i / 10]) }
+    }
     let total = messages.count
     // Done when every message is back, or when no byte arrived for 3 s
     var lastBytes = -1, lastChange = Date()
     _ = wait(seconds: 600) {
-        let all = receiver.snapshot()
-        guard let s = all.firstIndex(where: { $0.bytes == hostMarker }) else { return false }
+        guard let s = afterSync(receiver.snapshot(), sync) else { return false }
         if receiver.bytes != lastBytes { lastBytes = receiver.bytes; lastChange = Date() }
-        return all.count - s - 1 >= total || Date().timeIntervalSince(lastChange) > 3
+        return receiver.count - s >= total || Date().timeIntervalSince(lastChange) > 3
     }
     let elapsed = Date().timeIntervalSince(t0)
     let all = receiver.snapshot()
-    let s = all.firstIndex { $0.bytes == hostMarker }!
-    print("messages before the marker: \(s - before) (macOS MIDI-CI and the like)")
-    let got = Array(all[(s + 1)...])
+    let s = afterSync(all, sync)!
+    print("messages before the marker: \(s - sync.count - before) (macOS MIDI-CI and the like)")
+    let got = Array(all[s...])
     let bytes = messages.reduce(0) { $0 + $1.count }
-    print(String(format: "sent %d messages (%d bytes), received %d in %.2f s", total, bytes, got.count, elapsed))
-    passed = compare(got, messages)
+    print(String(format: "sent %d messages (%d bytes) and %d SysEx, received %d in %.2f s",
+                 total, bytes, sysex.count, got.count, elapsed))
+    let drops = (value(port.command("stats"), "midi_rx_sysex_drops") ?? 0) - drops0
+    print("midi_rx_sysex_drops: +\(drops) (expected +\(sysex.count))")
+    passed = compare(got, messages) && drops == sysex.count
     print(port.command("stop"))
 
 case "sweep":
@@ -403,6 +471,7 @@ case "ports":
     print(port.command("midi echo"))
     let lock = NSLock()
     var got = [[UInt8]](repeating: [], count: sources.count)
+    var raws = [[UInt8]](repeating: [], count: sources.count)
     var portsIn = MIDIPortRef()
     MIDIInputPortCreateWithBlock(client, "ports" as CFString, &portsIn) { list, refCon in
         let index = Int(bitPattern: refCon) - 1
@@ -410,9 +479,12 @@ case "ports":
             let raw = (UnsafeRawPointer(packet) + dataOffset).assumingMemoryBound(to: UInt8.self)
             let n = Int(packet.pointee.length)
             var i = 0
+            lock.lock()
+            raws[index] += UnsafeBufferPointer(start: raw, count: n)
             while i + 2 < n {
-                if raw[i] == 0x9F { lock.lock(); got[index].append(raw[i + 1]); lock.unlock(); i += 3 } else { i += 1 }
+                if raw[i] == 0x9F { got[index].append(raw[i + 1]); i += 3 } else { i += 1 }
             }
+            lock.unlock()
         }
     }
     for (i, s) in sources.enumerated() { MIDIPortConnectSource(portsIn, s, UnsafeMutableRawPointer(bitPattern: i + 1)) }
@@ -427,9 +499,24 @@ case "ports":
     let result = got
     lock.unlock()
     print("echo by port: \(result.enumerated().map { "\($0.offset + 1): \($0.element.map { Int($0) - 99 })" }.joined(separator: ", "))")
+    // A command sent on port 3 (or the last one) is answered on that port only
+    let cmdPort = min(2, destinations.count - 1)
+    let reply = Array("NullSynth OK version=".utf8)
+    func replied(_ bytes: [UInt8]) -> Bool {
+        bytes.count >= reply.count && (0...(bytes.count - reply.count)).contains { Array(bytes[$0..<($0 + reply.count)]) == reply }
+    }
+    lock.lock(); raws = raws.map { _ in [] }; lock.unlock()
+    send(commandSysEx(Array("version".utf8)), to: destinations[cmdPort])
+    _ = wait(seconds: 2) { lock.lock(); defer { lock.unlock() }; return replied(raws[cmdPort]) }
+    _ = wait(seconds: 0.3) { false }
+    lock.lock()
+    let repliedOn = raws.indices.filter { replied(raws[$0]) }
+    lock.unlock()
+    print("command on port \(cmdPort + 1): replied on \(repliedOn.map { $0 + 1 })")
     print(port.command("stop"))
     let wanted = args.count > 1 ? Int(args[1]) : nil
     passed = result == expectedNotes && sources.count == destinations.count && (wanted == nil || sources.count == wanted)
+        && repliedOn == [cmdPort]
 
 case "abort":
     // Stops the song after 3 s: every sounding note must be released and
@@ -448,6 +535,86 @@ case "abort":
     print(status.prefix(40))
     passed = got.first?.bytes == [0xFA] && got.last?.bytes == [0xFC] && sounding.isEmpty
         && got.count < 1175 && status.contains("midi=default")
+
+case "cmd":
+    var ok = true
+    func check(_ name: String, _ condition: Bool, _ detail: String = "") {
+        print("\(condition ? "ok  " : "FAIL") \(name)\(detail.isEmpty ? "" : ": " + detail)")
+        ok = ok && condition
+    }
+    print(port.command("stop"))
+
+    // Replies
+    let version = midiCommand("version") ?? "(none)"
+    check("version", version.hasPrefix("OK version="), version)
+    let unknown = midiCommand("nosuchcmd") ?? "(none)"
+    check("unknown command", unknown == "ERR unknown command: nosuchcmd", unknown)
+    let empty = midiCommand("") ?? "(none)"
+    check("empty command", empty == "ERR empty command", empty)
+    let long = midiCommand(String(repeating: "a", count: 128)) ?? "(none)"
+    check("128 characters", long == "ERR line too long", long)
+    let longest = midiCommand("help" + String(repeating: " ", count: 123)) ?? "(none)"
+    check("127 characters", longest.hasPrefix("OK help"), longest)
+    let bad = midiCommand("", raw: Array("ver".utf8) + [0x7F] + Array("sion".utf8)) ?? "(none)"
+    check("bad character", bad == "ERR bad character", bad)
+
+    // Loop prevention: other SysEx starting with F0 7D gets no answer
+    let quiet = receiver.count
+    for m in [marker("NullSynth OK"), marker("NullSynth sweep start"), marker("NullSynth cm"), marker("NullSynth ERR bad character")] {
+        send(m)
+    }
+    _ = wait(seconds: 0.5) { false }
+    let unanswered = replies(from: quiet)
+    check("no answer to other SysEx", unanswered.isEmpty, unanswered.joined(separator: " | "))
+
+    // A reply in the middle of a flood: the flood stays complete and in
+    // order, and its packet count leaves the reply out
+    let count = 200000
+    receiver.clear()
+    let floodReply = midiCommand("midi flood \(count)") ?? "(none)"
+    check("midi flood", floodReply == "OK", floodReply)
+    let start = marker("NullSynth flood start"), end = marker("NullSynth flood end")
+    _ = wait(seconds: 3) { receiver.snapshot().contains { $0.bytes == start } }
+    let status = midiCommand("status", timeout: 10) ?? "(none)"
+    check("status during flood", status.hasPrefix("OK audio="), String(status.prefix(40)))
+    let got = capture("flood", timeout: 60)
+    let all = receiver.snapshot()
+    let statusIndex = all.firstIndex { replyText($0.bytes)?.hasPrefix("OK audio=") == true }
+    let endIndex = all.firstIndex { $0.bytes == end }
+    check("status before the end of the flood", statusIndex != nil && endIndex != nil && statusIndex! < endIndex!,
+          "reply at \(statusIndex ?? -1), end marker at \(endIndex ?? -1)")
+    let expected = (0..<count).map { i -> [UInt8] in [0xE0 | UInt8((i >> 14) & 15), UInt8(i & 0x7F), UInt8((i >> 7) & 0x7F)] }
+    check("flood complete and in order", compare(got, expected), "\(got.count) messages")
+    var done: String?
+    _ = wait(seconds: 3) { done = replies(from: 0).first { $0.hasPrefix("EVT midi flood done") }; return done != nil }
+    check("EVT over MIDI", done.map { value($0, "packets") == count } ?? false, done ?? "(none)")
+
+    // Echo stopped over MIDI
+    let echoReply = midiCommand("midi echo") ?? "(none)"
+    check("midi echo", echoReply == "OK", echoReply)
+    let echoFrom = receiver.count
+    send([0x9F, 99, 1])
+    let echoed = wait(seconds: 2) { receiver.snapshot().dropFirst(echoFrom).contains { $0.bytes == [0x9F, 99, 1] } }
+    check("echo", echoed)
+    let stopReply = midiCommand("stop") ?? "(none)"
+    check("stop", stopReply == "OK", stopReply)
+    let afterStop = receiver.count
+    send([0x9F, 98, 1])
+    _ = wait(seconds: 0.5) { false }
+    check("no echo after stop", !receiver.snapshot().dropFirst(afterStop).contains { $0.bytes == [0x9F, 98, 1] })
+    let mode = midiCommand("status") ?? "(none)"
+    check("default mode", mode.contains("midi=default"), String(mode.prefix(60)))
+
+    // The reply to usb disconnect goes out before the device disconnects
+    let disconnect = midiCommand("usb disconnect 1000") ?? "(none)"
+    check("usb disconnect", disconnect == "OK", disconnect)
+
+    // Reboot over CDC, which also ends the EVT lines over MIDI
+    _ = wait(seconds: 1) { false }
+    _ = wait(seconds: 10) { cdcPorts().count == 1 }
+    _ = wait(seconds: 2) { false }
+    print("reboot over CDC:", CommandPort().command("reboot"))
+    passed = ok
 
 default:
     fail("unknown test: \(test)")

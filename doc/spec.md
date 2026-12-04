@@ -60,6 +60,12 @@ Line-based text commands over CDC, one reply line per command.
 - Asynchronous notifications, such as a test finishing, are sent as single lines on the same port
 - Basic commands: `version`, `status`, `stop`, `stats`, `reboot`
 
+The same commands are also accepted as MIDI SysEx, for hosts that cannot open the CDC port (iOS, and some Android apps). CDC stays the main route; MIDI is a supplement.
+
+- A command is one SysEx message with a fixed header and the command text; the reply comes back as a SysEx on the same port
+- The device answers no other SysEx, so that a host that sends the device's output back to it (MIDI thru) does not start an endless exchange
+- Commands are accepted in every mode, including while a test is running, without breaking the test's output
+
 ```
 > audio loopback
 OK
@@ -71,7 +77,7 @@ OK frames_in=... underrun=0
 
 ### MIDI
 
-- Echo of every message back to the host, including very large SysEx
+- Echo of every message back to the host, except SysEx
 - Sweeps of CC, pitch bend and aftertouch on every channel
 - Playback of an embedded SMF, with MIDI clock
 - Continuous sending at maximum throughput
@@ -99,7 +105,7 @@ OK frames_in=... underrun=0
 - Flash is 2 MB, so embedded audio material is limited to a little under 10 s of 48 kHz/16-bit stereo. Test signals are generated on the fly where possible.
 - Windows caches descriptors per VID/PID, so a re-enumeration that changes the configuration must also change the PID.
 - The CDC port disappears during a soft disconnect, so the device reconnects on its own timer.
-- The legacy WinMM API lets only one application open a MIDI port, so control goes over CDC, not MIDI.
+- The legacy WinMM API lets only one application open a MIDI port, so control goes over CDC, not MIDI. Control over MIDI is a supplement for cases where the controlling application can have the port to itself, or where CDC is not available.
 
 ## Open items
 

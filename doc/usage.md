@@ -18,6 +18,8 @@ python3 tools/nullsynth.py --listen 10    # print EVT lines for 10 seconds
 
 `nullsynth.py` uses POSIX terminal APIs, so it runs on macOS and Linux. On Windows, use any serial terminal or library with the COM port of the device.
 
+The same commands also work over MIDI; see [Commands over MIDI](#commands-over-midi).
+
 ## Commands
 
 | Command | Action |
@@ -33,7 +35,7 @@ python3 tools/nullsynth.py --listen 10    # print EVT lines for 10 seconds
 | `audio drift <ppm>` | Offset the device clock by −1000 to +1000 ppm (0 = nominal) |
 | `audio inject <drop\|dup> [every]` | Drop or duplicate every n-th input packet (default 1000) |
 | `audio inject off` | Stop the injection |
-| `midi echo` | Send every received message back |
+| `midi echo` | Send every received message back, except SysEx |
 | `midi sweep [interval_us]` | Sweep CC, pitch bend and aftertouch on all channels (default one message per 1000 µs, 0 = as fast as possible) |
 | `midi smf` | Play the embedded song with MIDI clock |
 | `midi flood [count]` | Send `count` pitch bend messages (default 100000) as fast as the host reads |
@@ -44,6 +46,50 @@ python3 tools/nullsynth.py --listen 10    # print EVT lines for 10 seconds
 
 The serial port disappears during `usb disconnect` and `usb profile`. Wait until it is back (about 2 seconds after the reconnect) before you send the next command.
 
+## Commands over MIDI
+
+Hosts that cannot use the serial port can send the same commands as MIDI SysEx messages, to any of the device's MIDI ports. The serial port remains the main route.
+
+```
+F0 7D "NullSynth cmd " <command> F7      to the device
+F0 7D "NullSynth " <reply> F7            from the device, on the same port
+```
+
+- `<command>` is the text of one command line without the line end: ASCII (0x20–0x7E), at most 127 characters, one command per message.
+- The reply is the same line as on the serial port, after `NullSynth `: `NullSynth OK ...` or `NullSynth ERR <reason>`. Every command gets exactly one reply, including `ERR empty command`, `ERR bad character` and `ERR line too long`.
+- Once a command has come in over MIDI, notifications are also sent over MIDI as `F0 7D "NullSynth EVT ..." F7`, on the port of the last command, until the device is reset.
+- The device does not answer any other SysEx. It is safe to use an app that sends the device's own output back to it (MIDI thru).
+- Commands work while a test is running. Their replies go out between the test's messages. A tool that checks the test output should skip `F0 7D "NullSynth OK|ERR|EVT ..." F7`.
+
+`nullsynth.py --sysex` prints the bytes of a command without opening the serial port:
+
+```sh
+python3 tools/nullsynth.py --sysex audio loopback
+# F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 61 75 64 69 6F 20 6C 6F 6F 70 62 61 63 6B F7
+```
+
+Common commands:
+
+| Command | SysEx |
+|---|---|
+| `stop` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 73 74 6F 70 F7` |
+| `status` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 73 74 61 74 75 73 F7` |
+| `audio loopback` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 61 75 64 69 6F 20 6C 6F 6F 70 62 61 63 6B F7` |
+| `audio latency` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 61 75 64 69 6F 20 6C 61 74 65 6E 63 79 F7` |
+| `audio tones` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 61 75 64 69 6F 20 74 6F 6E 65 73 F7` |
+| `midi echo` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 6D 69 64 69 20 65 63 68 6F F7` |
+| `midi sweep` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 6D 69 64 69 20 73 77 65 65 70 F7` |
+| `midi smf` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 6D 69 64 69 20 73 6D 66 F7` |
+| `midi flood` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 6D 69 64 69 20 66 6C 6F 6F 64 F7` |
+| `usb disconnect` | `F0 7D 4E 75 6C 6C 53 79 6E 74 68 20 63 6D 64 20 75 73 62 20 64 69 73 63 6F 6E 6E 65 63 74 F7` |
+
+### Mobile hosts
+
+- **iOS** (iPhone, iPad) does not support USB serial ports, so MIDI is the only way to send commands. Use an app that can send SysEx (any MIDI monitor or utility with a SysEx sender). Audio and MIDI work as on a computer.
+- **Android** supports both: a USB serial terminal app for the serial port, or a MIDI app that can send SysEx.
+
+The serial port and its 1200 bps touch are still needed to update the firmware.
+
 ## Test results
 
 Tests that end by themselves send a notification and go back to the default behaviour:
@@ -52,7 +98,9 @@ Tests that end by themselves send a notification and go back to the default beha
 EVT midi <test> done packets=<n> ms=<t>
 ```
 
-`packets` counts the USB-MIDI packets between the markers, and `ms` the time from the start to the end marker.
+`packets` counts the USB-MIDI packets between the markers (not the replies sent in between), and `ms` the time from the start to the end marker.
+
+`stats` shows, among other counters, `midi_commands` (commands received over MIDI; `commands` counts both routes) and `midi_rx_sysex_drops` (received SysEx messages that were not commands, which are dropped).
 
 The generated MIDI tests (`sweep`, `smf` and `flood`) are framed by two SysEx messages, `F0 7D "NullSynth <test> start" F7` and `F0 7D "NullSynth <test> end" F7`. Ignore everything before the start marker: the device may still have default messages queued from before the host started to read.
 
@@ -94,7 +142,8 @@ swiftc -O -o miditest tools/macos/miditest.swift
 
 | Tool | Use |
 |---|---|
-| `miditest echo [sysex_bytes ...]` / `sweep [interval_us]` / `smf` / `flood [count]` / `abort` / `ports [count]` | Run and check a MIDI test |
+| `miditest echo` / `sweep [interval_us]` / `smf` / `flood [count]` / `abort` / `ports [count]` | Run and check a MIDI test |
+| `miditest cmd` | Check commands over MIDI SysEx (restarts the device at the end) |
 | `audiotest [--bits 16\|24] loopback [s]` / `latency [n]` / `tones [l r]` / `drift <ppm> [s]` / `inject <drop\|dup> [every] [s]` / `rate` | Run and check an audio test |
 | `midimon [seconds]` | Print the MIDI the device sends |
 | `cafmt "NullSynth" [rate] [bits]` | Show or set the sample rate and bit depth |

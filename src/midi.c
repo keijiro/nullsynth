@@ -38,8 +38,9 @@ static void txq_push(const uint8_t packet[4]) {
     txq_w++;
 }
 
-static void txq_push4(uint8_t cin, uint8_t b0, uint8_t b1, uint8_t b2) {
-    const uint8_t packet[4] = { cin, b0, b1, b2 }; // cable 0
+// header: cable number << 4 | CIN
+static void txq_push4(uint8_t header, uint8_t b0, uint8_t b1, uint8_t b2) {
+    const uint8_t packet[4] = { header, b0, b1, b2 };
     txq_push(packet);
 }
 
@@ -67,17 +68,23 @@ static void push_realtime(uint8_t status) {
 }
 
 // SysEx packetizer: three bytes per packet (CIN 4); the packet with F7 uses
-// CIN 5, 6 or 7 for one, two or three bytes
+// CIN 5, 6 or 7 for one, two or three bytes. A message is always queued
+// whole, in one go, so one packetizer serves the tests and the replies.
 static uint8_t sx_buf[3];
 static uint32_t sx_len;
 
-static void sysex_byte(uint8_t b) {
+static void sysex_byte_on(uint8_t cable, uint8_t b) {
     sx_buf[sx_len++] = b;
     if (b == 0xf7 || sx_len == 3) {
         const uint8_t cin = (b == 0xf7) ? (uint8_t)(0x4 + sx_len) : 0x4;
-        txq_push4(cin, sx_buf[0], sx_len > 1 ? sx_buf[1] : 0, sx_len > 2 ? sx_buf[2] : 0);
+        txq_push4((uint8_t)(cable << 4) | cin, sx_buf[0], sx_len > 1 ? sx_buf[1] : 0, sx_len > 2 ? sx_buf[2] : 0);
         sx_len = 0;
     }
+}
+
+// Test output: cable 0
+static void sysex_byte(uint8_t b) {
+    sysex_byte_on(0, b);
 }
 
 static uint32_t sysex_packets(uint32_t n_bytes) {
@@ -99,12 +106,148 @@ static void push_marker(const char* test, const char* what) {
 }
 
 //----------------------------------------------------------------------------
+// Replies to commands received over MIDI: F0 7D "NullSynth " <text> F7
+//
+// They wait in a byte ring as [cable][length low][length high][text] and
+// move to the output queue whole, between the messages of the test output.
+//----------------------------------------------------------------------------
+
+#define REPLY_PREFIX     "NullSynth "
+#define REPLY_PREFIX_LEN 10
+#define RQ_SIZE          2048 // bytes, power of two
+// Longest text whose SysEx still fits the output queue
+#define REPLY_TEXT_MAX   (TXQ_SIZE * 3 - (3 + REPLY_PREFIX_LEN))
+
+static uint8_t rq[RQ_SIZE];
+static uint32_t rq_w, rq_r;
+static uint32_t reply_end;     // txq_w after the last reply queued there
+static uint32_t reply_packets; // reply packets queued during the running test
+
+static uint8_t rq_byte(uint32_t i) {
+    return rq[i & (RQ_SIZE - 1)];
+}
+
+static bool rq_empty(void) {
+    return rq_w == rq_r;
+}
+
+static uint32_t reply_sysex_packets(uint32_t text_len) {
+    return sysex_packets(3 + REPLY_PREFIX_LEN + text_len); // F0 7D prefix text F7
+}
+
+void midi_send_text(uint8_t cable, const char* text, size_t len) {
+    if (len > REPLY_TEXT_MAX) len = REPLY_TEXT_MAX;
+    if (RQ_SIZE - (rq_w - rq_r) < 3 + len) {
+        g_stats.midi_tx_drops++;
+        return;
+    }
+    rq[rq_w++ & (RQ_SIZE - 1)] = cable;
+    rq[rq_w++ & (RQ_SIZE - 1)] = (uint8_t)len;
+    rq[rq_w++ & (RQ_SIZE - 1)] = (uint8_t)(len >> 8);
+    for (size_t i = 0; i < len; i++) rq[rq_w++ & (RQ_SIZE - 1)] = (uint8_t)text[i];
+}
+
+bool midi_replies_pending(void) {
+    return !rq_empty() || (int32_t)(reply_end - txq_r) > 0;
+}
+
+//----------------------------------------------------------------------------
+// Commands received over MIDI: F0 7D "NullSynth cmd " <text> F7, on any
+// cable. Each cable assembles its own message. A SysEx is matched against
+// the header as it arrives; one that does not match is let through without
+// being stored, and counted in midi_rx_sysex_drops when it ends.
+//----------------------------------------------------------------------------
+
+static const char cmd_header[] = "\x7dNullSynth cmd ";
+#define CMD_HEADER_LEN (sizeof(cmd_header) - 1)
+#define RX_CABLES      8
+
+typedef struct {
+    enum { SX_IDLE, SX_HEADER, SX_BODY, SX_SKIP } state;
+    uint8_t hdr_pos;      // header bytes matched
+    uint32_t len;         // body length (may exceed the buffer)
+    char buf[CMD_LINE_MAX - 1];
+} sx_rx_t;
+
+static sx_rx_t sx_rx[RX_CABLES];
+
+// A SysEx cut off before its F7 is dropped without a reply
+static void sx_abort(sx_rx_t* rx) {
+    if (rx->state != SX_IDLE) g_stats.midi_rx_sysex_drops++;
+    rx->state = SX_IDLE;
+}
+
+static void sx_feed(sx_rx_t* rx, uint8_t cable, uint8_t b) {
+    if (b == 0xf0) {
+        sx_abort(rx);
+        rx->state = SX_HEADER;
+        rx->hdr_pos = 0;
+        rx->len = 0;
+        return;
+    }
+    if (b == 0xf7) {
+        if (rx->state == SX_BODY)
+            cmd_execute_midi(rx->buf, rx->len, cable);
+        else if (rx->state != SX_IDLE)
+            g_stats.midi_rx_sysex_drops++;
+        rx->state = SX_IDLE;
+        return;
+    }
+    if (b & 0x80) {
+        sx_abort(rx); // a status byte inside a SysEx
+        return;
+    }
+    switch (rx->state) {
+    case SX_HEADER:
+        if (b != (uint8_t)cmd_header[rx->hdr_pos])
+            rx->state = SX_SKIP;
+        else if (++rx->hdr_pos == CMD_HEADER_LEN)
+            rx->state = SX_BODY;
+        break;
+    case SX_BODY:
+        if (rx->len < sizeof(rx->buf)) rx->buf[rx->len] = (char)b;
+        if (rx->len < CMD_LINE_MAX) rx->len++; // CMD_LINE_MAX means too long
+        break;
+    default:
+        break; // SX_SKIP, or data without F0
+    }
+}
+
+// Returns true when the packet was part of a SysEx (not to be echoed)
+static bool rx_filter(const uint8_t packet[4]) {
+    const uint8_t cable = packet[0] >> 4, cin = packet[0] & 15;
+    sx_rx_t* rx = cable < RX_CABLES ? &sx_rx[cable] : NULL;
+    int n;
+    switch (cin) {
+    case 0x4: n = 3; break;                     // SysEx start or continue
+    case 0x5:
+        if (packet[1] != 0xf7) goto other;      // one-byte system common
+        n = 1;
+        break;
+    case 0x6: n = 2; break;                     // SysEx end, two bytes
+    case 0x7: n = 3; break;                     // SysEx end, three bytes
+    case 0xf: return false;                     // single byte (real-time)
+    default: goto other;
+    }
+    if (rx)
+        for (int i = 0; i < n; i++) sx_feed(rx, cable, packet[1 + i]);
+    return true;
+other:
+    // A message other than real-time cuts off the SysEx being assembled
+    if (rx && cin >= 0x2) sx_abort(rx);
+    return false;
+}
+
+//----------------------------------------------------------------------------
 // Default behaviour
 //----------------------------------------------------------------------------
 
 static void discard_input(void) {
     uint8_t packet[4];
-    while (tud_midi_packet_read(packet)) g_stats.midi_rx_packets++;
+    while (tud_midi_packet_read(packet)) {
+        g_stats.midi_rx_packets++;
+        rx_filter(packet);
+    }
 }
 
 // Forwards the core1 pattern. When the host is not reading, the TinyUSB
@@ -225,16 +368,18 @@ static bool run_flood(void) {
 }
 
 //----------------------------------------------------------------------------
-// Echo: every packet goes back unchanged (cable number and CIN included).
+// Echo: every packet goes back unchanged (cable number and CIN included),
+// except SysEx: commands are executed, other SysEx is dropped.
 // The input is read only while the queue has room, so a slow host is
 // throttled through NAKs on the OUT endpoint instead of losing data.
 //----------------------------------------------------------------------------
 
 static void run_echo(void) {
     uint8_t packet[4];
-    while (txq_space() > 0 && tud_midi_packet_read(packet)) {
+    // Stops at a command's reply (it goes out first) and at a stop
+    while (txq_space() > 0 && rq_empty() && m.req_seq == m.seq && tud_midi_packet_read(packet)) {
         g_stats.midi_rx_packets++;
-        txq_push(packet);
+        if (!rx_filter(packet)) txq_push(packet);
     }
 }
 
@@ -360,6 +505,7 @@ static void begin_test(void) {
     m.index = 0;
     m.finish_step = 0;
     m.cleanup_pos = 0;
+    reply_packets = 0;
     if (m.test != MIDI_TEST_ECHO) push_marker(test_names[m.test], "start");
     m.pushed_base = txq_w;
     if (m.test == MIDI_TEST_SMF) smf_begin();
@@ -383,7 +529,7 @@ static bool run_test(void) {
 static bool finish_test(void) {
     if (m.finish_step == 0) {
         if (m.test == MIDI_TEST_SMF && !smf_cleanup()) return false;
-        m.packets = txq_w - m.pushed_base;
+        m.packets = txq_w - m.pushed_base - reply_packets;
         m.finish_step = 1;
     }
     if (m.finish_step == 1) {
@@ -401,8 +547,31 @@ static void enter_default(void) {
     m.phase = PH_DEFAULT;
 }
 
+// Moves the replies that fit into the output queue. Returns true while some
+// are left: the tests then stop producing, so that the replies get through
+// even when a test keeps the queue full.
+static bool flush_replies(void) {
+    while (!rq_empty()) {
+        const uint8_t cable = rq_byte(rq_r);
+        const uint32_t len = rq_byte(rq_r + 1) | (uint32_t)rq_byte(rq_r + 2) << 8;
+        const uint32_t n = reply_sysex_packets(len);
+        if (txq_space() < n) return true;
+        sysex_byte_on(cable, 0xf0);
+        sysex_byte_on(cable, 0x7d);
+        for (const char* p = REPLY_PREFIX; *p; p++) sysex_byte_on(cable, (uint8_t)*p);
+        for (uint32_t i = 0; i < len; i++) sysex_byte_on(cable, rq_byte(rq_r + 3 + i));
+        sysex_byte_on(cable, 0xf7);
+        rq_r += 3 + len;
+        reply_end = txq_w;
+        // Packets between the markers that are not test output
+        if (m.phase == PH_RUN || (m.phase == PH_FINISH && m.finish_step == 0)) reply_packets += n;
+    }
+    return false;
+}
+
 void midi_task(void) {
     txq_drain();
+    const bool hold = flush_replies();
 
     switch (m.phase) {
     case PH_DEFAULT:
@@ -427,6 +596,8 @@ void midi_task(void) {
     case PH_RUN:
         if (m.req_seq != m.seq) {
             m.phase = PH_FINISH; // stopped or replaced
+        } else if (hold) {
+            if (m.test != MIDI_TEST_ECHO) discard_input(); // echo input waits
         } else if (!run_test()) {
             m.completed = true;
             m.phase = PH_FINISH;
@@ -435,7 +606,7 @@ void midi_task(void) {
 
     case PH_FINISH:
         discard_input();
-        if (finish_test()) {
+        if (!hold && finish_test()) {
             if (m.completed) {
                 const uint64_t ms = (time_us_64() - m.start_us) / 1000;
                 cmd_notify("midi %s done packets=%lu ms=%lu", test_names[m.test],
@@ -450,6 +621,7 @@ void midi_task(void) {
         break;
     }
 
+    flush_replies();
     txq_drain();
 }
 

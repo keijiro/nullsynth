@@ -2,7 +2,7 @@
 
 <img src="doc/images/xiao-rp2040.jpg" width="500" alt="NullSynth running on a Seeed Studio XIAO RP2040">
 
-NullSynth is firmware that turns an RP2040 board, such as the [Seeed Studio XIAO RP2040] or the Raspberry Pi Pico, into a USB MIDI and USB audio test device. Its tests are started with text commands over a serial port.
+NullSynth is firmware that turns an RP2040 board, such as the [Seeed Studio XIAO RP2040] or the Raspberry Pi Pico, into a USB MIDI and USB audio test device. Its tests are started with text commands over a serial port, or over MIDI SysEx.
 
 [Seeed Studio XIAO RP2040]: https://wiki.seeedstudio.com/XIAO-RP2040/
 
@@ -12,7 +12,7 @@ The device is class compliant: it works with the operating system's standard dri
 |---|---|
 | USB Audio Class 2.0 | Stereo in and out, 44.1 or 48 kHz, 16 or 24 bits, asynchronous with feedback |
 | USB MIDI 1.0 | One input and one output port (more in other [profiles](doc/usage.md#profiles)) |
-| CDC-ACM (serial port) | Text commands that start and stop tests, and statistics |
+| CDC-ACM (serial port) | Text commands that start and stop tests, and statistics (the main control route) |
 
 While no test is running, the device does something by default: it sends random notes and CCs on MIDI channel 1, sends a logarithmic sine sweep (20 Hz to 20 kHz over 10 s, −6 dBFS) on the audio input, and discards whatever the host plays or sends.
 
@@ -20,7 +20,7 @@ While no test is running, the device does something by default: it sends random 
 
 **MIDI tests**
 
-- Echo of every message back to the host, including very large SysEx
+- Echo of every message back to the host, except SysEx
 - Sweeps of CC, pitch bend and aftertouch on all 16 channels
 - Playback of an embedded Standard MIDI File, with MIDI clock and a tempo change
 - Sending at maximum throughput, in an order the host can check
@@ -37,6 +37,7 @@ While no test is running, the device does something by default: it sends random 
 
 **Common**
 
+- The same commands over MIDI SysEx, for hosts without serial ports such as iPhone, and for Android
 - Self-timed disconnect and reconnect, also while streaming
 - Counters for received frames, underruns and more
 - Firmware update without touching the board (1200 bps touch into the bootloader)

@@ -19,9 +19,11 @@
     X(loop_underruns)   /* loopback: device->host packets padded with silence */ \
     X(latency_impulses) /* latency: impulses answered */ \
     X(midi_rx_packets)  /* USB-MIDI event packets received */ \
+    X(midi_rx_sysex_drops) /* received SysEx messages that were not commands */ \
     X(midi_tx_packets)  /* USB-MIDI event packets sent */ \
     X(midi_tx_drops)    /* USB-MIDI event packets dropped (host not reading) */ \
-    X(commands)         /* command lines processed */ \
+    X(commands)         /* command lines processed (CDC and MIDI) */ \
+    X(midi_commands)    /* commands received over MIDI SysEx */ \
     X(cdc_tx_drops)     /* CDC lines dropped (host not reading) */ \
     X(usb_mounts)       /* times the device was configured by the host */ \
     X(usb_suspends)     /* times the bus was suspended */ \
